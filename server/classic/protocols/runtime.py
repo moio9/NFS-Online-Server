@@ -324,8 +324,6 @@ class ClassicGameRuntime:
                     data[:96].hex(),
                 )
             last_activity = time.monotonic()
-            if heartbeat_interval is not None:
-                next_heartbeat = last_activity + heartbeat_interval
             try:
                 packets = decoder.feed(data)
             except ClassicEAFrameError as exc:
@@ -375,6 +373,10 @@ class ClassicGameRuntime:
                     return "protocol-close"
             if quiesced_during_dispatch:
                 continue
+            # Slow authentication is server work, not client idle time.
+            # Give the client a full interval after the last reply.
+            if heartbeat_interval is not None:
+                next_heartbeat = time.monotonic() + heartbeat_interval
         return "server-stop"
 
     def _handle_bootstrap_connection(
@@ -598,6 +600,17 @@ class ClassicGameRuntime:
                     return (), False, None
                 return dispatch_packet(packet)
 
+        menu_since = None
+
+        def probe_due(now: float) -> bool:
+            nonlocal menu_since
+            if not context.persona_selected:
+                menu_since = None
+                return False
+            if menu_since is None:
+                menu_since = now
+            return ping.due(now, menu_since)
+
         def heartbeat_ready() -> bool:
             # Keep the lobby transport alive in every protocol phase.  Stock
             # clients can remain between ``sele`` and ``auth`` while the user
@@ -631,9 +644,7 @@ class ClassicGameRuntime:
                     else None
                 ),
                 heartbeat_ready=heartbeat_ready,
-                probe_due=(
-                    lambda now: context.persona_selected and ping.due(now, connected_at)
-                ) if ping else None,
+                probe_due=probe_due if ping else None,
                 heartbeat_wire=self.lobby_heartbeat_wire,
                 close_requested=lambda: (
                     context.close_requested or policy_close.expired()

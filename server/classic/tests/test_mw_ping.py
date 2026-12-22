@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from classic.app import ClassicOnlineApplication
 from classic.lobby.models import ClassicPreloginContext, ClassicUserset
@@ -14,6 +14,7 @@ from classic.lobby.usersets import ClassicUsersetMixin
 from classic.protocols.auth import ClassicAuthContext
 from classic.protocols.control import ClassicControlContext, ClassicControlService
 from classic.protocols.frame import ClassicEAFrame
+from classic.protocols.runtime import ClassicGameRuntime
 from classic.protocols.stream import ClassicEAStreamDecoder
 from classic.tests import test_combined_runtime
 
@@ -111,6 +112,35 @@ class PingTests(unittest.TestCase):
 
 
 class SocketTests(unittest.TestCase):
+    def test_slow_login_does_not_consume_the_idle_heartbeat_interval(self):
+        runtime = Mock(connection_timeout=0.1, max_frame_size=8192)
+        conn = Mock()
+        stop = Mock()
+        stop.is_set.return_value = False
+        with patch("classic.protocols.runtime.time") as clock:
+            clock.monotonic.return_value = 0.0
+
+            def login(packet):
+                clock.monotonic.return_value = 2.0
+                return [b"reply"], False
+
+            def reads():
+                yield ClassicEAFrame.from_fields("auth", {}).encode()
+                conn.sendall.assert_called_once_with(b"reply")
+                clock.monotonic.return_value = 3.1
+                yield TimeoutError()
+                yield b""
+
+            conn.recv.side_effect = reads()
+            reason = ClassicGameRuntime._recv_loop(
+                runtime, conn, stop, service_name="lobby", on_packet=login,
+                idle_timeout=None, heartbeat_interval=1.0,
+                heartbeat_ready=lambda: True, heartbeat_wire=b"heartbeat",
+            )
+            self.assertEqual(reason, "peer-eof")
+            self.assertEqual([call.args[0] for call in conn.sendall.call_args_list],
+                             [b"reply", b"heartbeat"])
+
     def test_lobby_echo_drives_host_presence_and_search(self):
         client = test_combined_runtime.CombinedRuntimeTests()
         with TemporaryDirectory() as tmp:

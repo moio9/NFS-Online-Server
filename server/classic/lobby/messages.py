@@ -6,13 +6,18 @@ The wire-level ``mesg`` handler remains available through
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import TYPE_CHECKING
 
+from classic.ea.directory import SessionState
 from classic.lobby.models import ClassicPreloginContext, ClassicPreloginReply
 
 if TYPE_CHECKING:
     from classic.protocols.frame import ClassicEAFrame
+
+
+log = logging.getLogger("classic.protocols.prelogin")
 
 
 def _ea_frame():
@@ -126,8 +131,10 @@ class ClassicMessageMixin:
             # carries the host countdown.  Keep the lightweight marker for
             # the subsequent AUX self projection, but do not treat every EGT
             # sender as a newly-ready participant.
+            first_ready = False
             if race_attr == "EGS":
-                self.sessions.set_ready(game.game_id, identity.user_id, True)
+                was_ready = bool(game.ready_participants)
+                first_ready = self.sessions.set_ready(game.game_id, identity.user_id, True) and not was_ready
             if duplicate:
                 return ClassicPreloginReply(
                     (ack,),
@@ -150,6 +157,22 @@ class ClassicMessageMixin:
                 (peer_message,),
                 exclude=identity.user_id,
             )
+            # Before EGS, AUXI only acknowledges the author. A PC host may
+            # already have published its final CE and send no more AUXI.
+            # Give it the same self update it gets for a post-EGS AUXI.
+            if first_ready and game.state == SessionState.OPEN and identity.user_id != game.owner_id:
+                owner = self._context_for_user(game.owner_id)
+                state = self._mw_ready_state(game).auxiliary.get(game.owner_id)
+                if (
+                    owner is not None and owner.lobby_game_id == game.game_id
+                    and getattr(owner, "mw_platform", "pc") == "pc"
+                    and state is not None and state.get("CE")
+                ):
+                    self._send_users({game.owner_id}, (
+                        self._mw_who_frame(owner, game=game, display_game_id=game.game_id),
+                        self._mw_usm_frame(owner, game=game, display_game_id=game.game_id),
+                    ))
+                    log.info("MW refreshed owner CE after first EGS: game=%d", game.game_id)
             result = (
                 "race_egt_reset"
                 if countdown_reset

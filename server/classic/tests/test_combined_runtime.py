@@ -1545,6 +1545,12 @@ class CombinedRuntimeTests(unittest.TestCase):
                 app.stop()
 
     def test_mw_stock_callback_starts_race_with_exactly_two_players(self) -> None:
+        self._check_mw_ready_order(ce_first=False)
+
+    def test_mw_idle_owner_receives_connection_state_on_guest_ready(self) -> None:
+        self._check_mw_ready_order(ce_first=True)
+
+    def _check_mw_ready_order(self, *, ce_first: bool) -> None:
         with TemporaryDirectory() as temporary:
             app = ClassicOnlineApplication(self._settings(Path(temporary)))
             app.credentials.create_account(
@@ -1609,18 +1615,48 @@ class CombinedRuntimeTests(unittest.TestCase):
                 self.assertEqual(host_aux_update.command, "+usm")
                 self.assertEqual(host_aux_update.fields()["N"], "MWGuest")
 
+                if ce_first:
+                    # PC can publish its final connection vector before the
+                    # guest begins Ready, then remain idle until a menu action.
+                    vector = '"SCF%3d0%0aCE%3d3,3%0aV%3d20%0a"'
+                    self._send(host, "auxi", {"TEXT": vector})
+                    self.assertEqual(self._recv_classic(host, host_decoder)[0].command, "auxi")
+                    self.assertEqual(self._recv_classic(guest, guest_decoder)[0].command, "+usm")
+
                 self._send(
                     guest,
                     "mesg",
                     (("TEXT", "42"), ("ATTR", "EGS")),
                 )
                 guest_egs = self._recv_classic(guest, guest_decoder, 2)
-                host_egs = self._recv_classic(host, host_decoder, 1)
+                host_egs = self._recv_classic(host, host_decoder, 3 if ce_first else 1)
+                if ce_first:
+                    self.assertEqual([f.command for f in host_egs], ["+msg", "+who", "+usm"])
+                    for own in host_egs[1:]:
+                        self.assertEqual(own.fields()["N"], "MWHost")
+                        self.assertEqual(own.fields()["X"], vector)
                 self.assertEqual(guest_egs[0].command, "mesg")
                 self.assertEqual(guest_egs[1].fields()["F"], "EGSU")
                 self.assertEqual(guest_egs[1].fields()["U"], "")
                 self.assertEqual(host_egs[0].fields()["F"], "EGS")
                 self.assertNotIn("A", host_egs[0].fields())
+
+                # After leaving a previous room PC can send LT=-1 even
+                # after EGS. The owner may be idle when the link settles.
+                waiting = "SCF%3d0%0aLT%3d-1%0aV%3d20%0a"
+                settled = waiting.replace("LT%3d-1", "LT%3d0")
+                self._send(guest, "auxi", {"TEXT": waiting})
+                self._recv_classic(guest, guest_decoder, 3)
+                pending = self._recv_classic(host, host_decoder, 1)[0]
+                self.assertEqual(pending.command, "+usm")
+                self._send(guest, "auxi", {"TEXT": settled})
+                self._recv_classic(guest, guest_decoder, 3)
+                user, member = self._recv_classic(host, host_decoder, 2)
+                self.assertEqual((user.command, member.command), ("+usr", "+usm"))
+                self.assertEqual(user.fields()["NAME"], "MWGuest")
+                self.assertEqual(user.fields()["GAME"], member.fields()["G"])
+                self.assertEqual(user.fields()["AUX"], settled)
+                self.assertEqual(member.fields()["X"], settled)
 
                 callback = socket.create_connection(
                     (

@@ -183,6 +183,7 @@ class ClassicPresenceMixin:
                                 ),
                                 "auxiliary_postrace_guest_waiting",
                             )
+                        previous = self._mw_ready_state(game).auxiliary.get(user_id)
                         self._mw_record_auxiliary(
                             game,
                             identity.user_id,
@@ -304,6 +305,21 @@ class ClassicPresenceMixin:
                                 (ack,),
                                 "auxiliary_join_waiting",
                             )
+                        # A PC returning from another room can still advertise
+                        # LT=-1 during EGS. Refresh the owner's cached lobby user
+                        # once the guest reports a real link, before the room row.
+                        if (
+                            previous is not None and previous.get("LT") == "-1"
+                            and self._mw_auxiliary_link_settled(aux_text)
+                            and game.state == SessionState.OPEN
+                            and user_id != game.owner_id
+                            and user_id in game.ready_participants
+                            and user_id in game.participants
+                        ):
+                            owner = self._context_for_user(game.owner_id)
+                            if (owner and owner.lobby_game_id == game.game_id
+                                    and getattr(owner, "mw_platform", "pc") == "pc"):
+                                self._send_users({game.owner_id}, (self._mw_usr_frame(context, game),))
                         self._send_users(
                             set(game.participants),
                             (member,),

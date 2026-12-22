@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 import re
 from typing import TYPE_CHECKING, Callable
 
+from .mw_ping import MWLobbyPing, UNKNOWN_PING
+
 if TYPE_CHECKING:
     from classic.protocols.auth import ClassicAuthContext
 
@@ -116,6 +118,7 @@ class ClassicPreloginContext:
     userset_id: int = 0
     mw_userset_staged_game_id: int = 0
     mw_join_pending_game_id: int = 0
+    mw_joined_xbox_host: bool = False
     mw_join_snapshot_pending_game_id: int = 0
     mw_join_pending_viewer_ids: set[int] = field(default_factory=set)
     mw_staged_onln_target_ids: dict[int, set[int]] = field(default_factory=dict)
@@ -129,6 +132,13 @@ class ClassicPreloginContext:
     send_wire: Callable[[bytes], bool] | None = None
     close_requested: bool = False
     close_reason: str = ""
+    mw_ping: MWLobbyPing | None = None
+    # Accepted TCP endpoint, independent of the client's ADDR/PORT message.
+    lobby_endpoint: tuple[str, int] | None = None
+
+    @property
+    def mw_ping_ms(self) -> int:
+        return self.mw_ping.milliseconds if self.mw_ping else UNKNOWN_PING
 
 
 @dataclass

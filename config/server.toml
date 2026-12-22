@@ -59,6 +59,12 @@ GAME_MIN_PLAYERS = 2
 GAME_MAX_PLAYERS = 6
 
 [most_wanted]
+# pc | xbox | both (separate rooms) | crossplay (shared rooms)
+MODE = "crossplay"
+# Experimental PC hosting for Xbox guests in crossplay mode (up to four players).
+CROSSPLAY_PC_HOST = false
+# Loopback WebSocket backend for an external TLS reverse proxy.
+XBOX_WS_PORT = 38082
 # The stock frontend does not reliably send the account-creation transaction.
 # Keep disabled for an existing controlled account database.
 CREATE_ACCOUNT_ON_FIRST_LOGIN = false

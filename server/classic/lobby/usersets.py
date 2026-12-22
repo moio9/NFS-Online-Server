@@ -9,6 +9,7 @@ separately in ``classic.lobby.game_commands``.
 from __future__ import annotations
 
 import logging
+import re
 from threading import RLock
 from typing import TYPE_CHECKING
 
@@ -33,6 +34,12 @@ def _ea_frame():
 log = logging.getLogger("classic.protocols.prelogin")
 
 
+MW_PC_VERSION = 192359
+MW_PC_PREFIX = re.compile(
+    rf"^V%3d{MW_PC_VERSION}%0aP%3d(-1|[0-9]*)%0a", re.ASCII | re.IGNORECASE
+)
+
+
 class ClassicUsersetMixin:
     """Most Wanted userset discovery, roster projection and membership flow."""
 
@@ -44,14 +51,15 @@ class ClassicUsersetMixin:
         self._next_wire_user_id = 1
         self._wire_user_ids: dict[int, int] = {}
 
-    @staticmethod
     def _mw_userset_fields(
+        self,
         userset: ClassicUserset,
         *,
         include_ident: bool = False,
         include_name: bool = False,
     ) -> tuple[tuple[str, object], ...]:
         members = userset.members or set()
+        owner = self._context_for_user(userset.owner_id)
         fields: list[tuple[str, object]] = [
             ("I", userset.userset_id),
             ("T", userset.type_value),
@@ -61,7 +69,7 @@ class ClassicUsersetMixin:
             ("S", userset.capacity),
             ("N", userset.name),
             ("D", userset.description),
-            ("P", userset.params),
+            ("P", self._mw_room_params(userset, owner)),
             ("C", len(members)),
         ]
         # Retail uses the short I/N projection for userset listings and
@@ -74,6 +82,17 @@ class ClassicUsersetMixin:
         if include_name:
             fields.append(("NAME", userset.name))
         return tuple(fields)
+
+    def _mw_room_params(
+        self, userset: ClassicUserset, owner: ClassicPreloginContext | None
+    ) -> str:
+        # The PC can keep the self.P it received before the first echo.
+        # Refresh only its ping, preserving the original room and event bytes.
+        params = userset.params
+        match = MW_PC_PREFIX.match(params)
+        if match and owner is not None:
+            return params[:match.start(1)] + str(owner.mw_ping_ms) + params[match.end(1):]
+        return params
 
     def _mw_userset_frame(
         self,
@@ -221,7 +240,7 @@ class ClassicUsersetMixin:
             ("M", persona),
             ("F", "U"),
             ("A", projected_address),
-            ("P", 425),
+            ("P", context.mw_ping_ms),
             ("S", ""),
             ("G", display_game_id),
             ("AT", ""),
@@ -565,6 +584,10 @@ class ClassicUsersetMixin:
             "userset_updated",
         )
 
+    def _mw_accepts_room(self, room: ClassicUserset, user_id: int) -> bool:
+        """Check room compatibility for discovery and admission."""
+        return True
+
     def _dispatch_mw_userset_search(
         self,
         packet: ClassicEAFrame,
@@ -599,6 +622,7 @@ class ClassicUsersetMixin:
                     )
             if (
                 postrace_userset is None
+                or not self._mw_accepts_room(postrace_userset, identity.user_id)
                 or postrace_userset.game_id != current_game.game_id
                 or identity.user_id
                 not in (postrace_userset.members or set())
@@ -632,6 +656,7 @@ class ClassicUsersetMixin:
                     )
                     and game.state is SessionState.OPEN
                     and game.visible_to(identity.user_id)
+                    and self._mw_accepts_room(userset, identity.user_id)
                 ]
         search = _ea_frame().from_fields(
             "usea",
@@ -672,19 +697,21 @@ class ClassicUsersetMixin:
             fields.get("IDENT", fields.get("I", "")),
             fields.get("NAME", fields.get("N", "")),
         )
-        if identity is None or userset is None:
-            rejected = _ea_frame().from_fields(
-                "ujoi",
-                (
-                    ("IDENT", 0),
-                    ("NAME", fields.get("NAME", "")),
-                    ("C", 0),
-                ),
-                separator="\t",
-                final_separator=False,
-            ).encode()
-            return ClassicPreloginReply((rejected,), "userset_join_rejected")
         with self._usersets_lock:
+            if (identity is None or userset is None
+                    or self._usersets.get(userset.userset_id) is not userset
+                    or not self._mw_accepts_room(userset, identity.user_id)):
+                rejected = _ea_frame().from_fields(
+                    "ujoi",
+                    (
+                        ("IDENT", 0),
+                        ("NAME", fields.get("NAME", "")),
+                        ("C", 0),
+                    ),
+                    separator="\t",
+                    final_separator=False,
+                ).encode()
+                return ClassicPreloginReply((rejected,), "userset_join_rejected")
             members = userset.members
             if members is None:
                 members = set()

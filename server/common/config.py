@@ -82,6 +82,9 @@ CONFIG_DEFAULTS: dict[str, dict[str, str]] = {
         "GAME_MAX_PLAYERS": "4",
     },
     "mw": {
+        "MODE": "pc",
+        "XBOX_WS_PORT": "38082",
+        "CROSSPLAY_PC_HOST": "0",
         "CREATE_ACCOUNT_ON_FIRST_LOGIN": "1",
         "BOOTSTRAP_LISTEN": "0.0.0.0:30921",
         "BOOTSTRAP_PUBLIC_PORT": "30921",
@@ -551,6 +554,11 @@ def validate_configuration(
         raise ConfigurationError("AUTH_MODE must be password or open")
     _bool(global_values, "AUTH_AUTO_ENROLL")
     _bool(values["mw"], "CREATE_ACCOUNT_ON_FIRST_LOGIN")
+    _bool(values["mw"], "CROSSPLAY_PC_HOST")
+    mode = values["mw"]["MODE"].strip().casefold()
+    if mode not in {"pc", "xbox", "both", "crossplay"}:
+        raise ConfigurationError("most_wanted.MODE must be pc, xbox, both or crossplay")
+    values["mw"]["MODE"] = mode
     _bool(values["carbon"], "CHALLENGE_QUICK_JOIN_BEFORE_READY")
     _bool(values["carbon"], "CHALLENGE_QUICK_JOIN_AFTER_READY")
     _bool(values["carbon"], "DLC_STORE_ENABLED")
@@ -592,7 +600,7 @@ def validate_configuration(
             "GAME_MIN_PLAYERS",
             "GAME_MAX_PLAYERS",
         ),
-        "mw": ("BOOTSTRAP_PUBLIC_PORT", "LOBBY_PUBLIC_PORT"),
+        "mw": ("BOOTSTRAP_PUBLIC_PORT", "LOBBY_PUBLIC_PORT", "XBOX_WS_PORT"),
         "carbon": (
             "FESL_PUBLIC_PORT",
             "THEATER_PUBLIC_PORT",
@@ -931,6 +939,9 @@ def classic_service_values(
         "U2_GAME_SIZE_POLICY": u2["GAME_SIZE_POLICY"].strip().casefold(),
         "U2_GAME_MIN_PLAYERS": str(_int(u2, "GAME_MIN_PLAYERS")),
         "U2_GAME_MAX_PLAYERS": str(_int(u2, "GAME_MAX_PLAYERS")),
+        "MW_MODE": mw["MODE"],
+        "MW_XBOX_WS_PORT": mw["XBOX_WS_PORT"],
+        "MW_CROSSPLAY_PC_HOST": mw["CROSSPLAY_PC_HOST"],
         "MW_BOOTSTRAP_LISTEN": mw["BOOTSTRAP_LISTEN"],
         "MW_BOOTSTRAP_PUBLIC": _endpoint(runtime.public_ipv4, _int(mw, "BOOTSTRAP_PUBLIC_PORT")),
         "MW_LOBBY_LISTEN": mw["LOBBY_LISTEN"],

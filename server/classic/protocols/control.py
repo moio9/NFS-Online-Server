@@ -26,6 +26,7 @@ from classic.ea.social import (
 
 from .frame import ClassicEAFrame
 from classic.lobby.mw_control_bridge import resolve_mw_control_projection
+from classic.lobby.mw_ping import UNKNOWN_PING
 
 
 ControlSender = Callable[[str, tuple[tuple[str, str], ...]], bool]
@@ -595,6 +596,7 @@ class ClassicControlService:
             persona=persona,
             client_ip=context.client_ip,
         )
+        ping = projection.ping if projection else None
         if projection is not None:
             wire_id = projection.wire_id or wire_id
             persona = projection.persona or persona
@@ -635,7 +637,7 @@ class ClassicControlService:
                 ("AUX", aux),
                 ("AUXFL", 2629632),
                 ("RGB", 511),
-                ("PING", 425),
+                ("PING", ping.milliseconds if ping else UNKNOWN_PING),
                 ("SEED", 0),
                 ("FLAGS", ""),
                 ("SYNC", context.mw_user_sync),

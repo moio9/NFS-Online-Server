@@ -86,6 +86,10 @@ class GameSession:
     rank_departed: set[int] = field(default_factory=set)
     ranking_lock: object = field(default_factory=RLock, repr=False, compare=False)
 
+    # Per-adapter limits temporarily constrain admission without changing
+    # the configured room size. Enforce them atomically with join/leave.
+    guest_limits: dict[int, int] = field(default_factory=dict)
+
     def ordered_participants(self) -> tuple[int, ...]:
         """Return owner-first participants without moving established slots.
 
@@ -134,6 +138,7 @@ class GameSession:
             return True
         if (
             self.state is not SessionState.OPEN
+            or any(len(self.participants) >= limit for limit in self.guest_limits.values())
             or len(self.participants) >= self.capacity
         ):
             return False
@@ -295,16 +300,22 @@ class SessionDirectory:
         *,
         persona: str = "",
         address: str = "",
+        guest_limit: int | None = None,
     ) -> bool:
         with self._lock:
             game = self._games.get(int(game_id))
             uid = int(user_id)
             if (
                 game is None
+                or (guest_limit is not None and (
+                    uid == game.owner_id or len(game.participants | {uid}) > guest_limit
+                ))
                 or uid in game.kicked_participants
                 or not game.can_join(uid, password)
             ):
                 return False
+            if guest_limit is not None:
+                game.guest_limits[uid] = guest_limit
             game.participants.add(uid)
             if uid not in game.participant_order:
                 game.participant_order.append(uid)
@@ -332,6 +343,7 @@ class SessionDirectory:
             if game is None or uid not in game.participants:
                 return False
             game.participants.remove(uid)
+            game.guest_limits.pop(uid, None)
             game.participant_personas.pop(uid, None)
             game.participant_addresses.pop(uid, None)
             game.participant_race_addresses.pop(uid, None)

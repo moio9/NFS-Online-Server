@@ -14,9 +14,10 @@ By submitting code, documentation, tests, or other material to this repository, 
 
 ## Development setup
 
-Python 3.10+ is sufficient for the server tests. No third-party Python package is required.
+Use Python 3.10+ and install the WebSocket dependency to run the MW Xbox integration tests.
 
 ```bash
+python -m pip install -r requirements-xbox.txt
 python nfs_online.py check
 python tools/check_public_tree.py
 ```

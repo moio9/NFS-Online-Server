@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from threading import RLock
 
+from .mw_ping import MWLobbyPing
+
 
 @dataclass(frozen=True)
 class MWControlProjection:
@@ -13,6 +15,7 @@ class MWControlProjection:
     aux: str
     address: str
     client_ip: str
+    ping: MWLobbyPing | None = None
 
 
 _lock = RLock()
@@ -29,6 +32,7 @@ def update_mw_control_projection(
     aux: str,
     address: str,
     client_ip: str,
+    ping: MWLobbyPing | None = None,
 ) -> None:
     projection = MWControlProjection(
         max(0, int(wire_id)),
@@ -37,6 +41,7 @@ def update_mw_control_projection(
         str(aux or ""),
         str(address or client_ip or "0.0.0.0"),
         str(client_ip or ""),
+        ping,
     )
     with _lock:
         if projection.wire_id:

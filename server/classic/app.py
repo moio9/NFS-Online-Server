@@ -343,6 +343,20 @@ class ClassicOnlineApplication:
             name="classic",
         )
 
+        self.xbox = self.xbox_gateway = self.mixed = None
+        if settings.mw_xbox_enabled:
+            from classic.games.most_wanted.xbox360.gateway import XboxGateway
+            from classic.games.most_wanted.xbox360.runtime import build_xbox
+            from classic.mw_mix.runtime import BIND, MixedRelay
+
+            self.xbox = build_xbox(self, BIND)
+            if settings.mw_mode == "crossplay":
+                self.mixed = MixedRelay(self, self.xbox)
+            self.xbox_gateway = XboxGateway(
+                settings.mw_xbox_ws_port, self.xbox, self.web_listener,
+                crossplay=self.mixed is not None,
+            )
+
     def _u2_live_room_snapshot(self) -> list[dict[str, object]]:
         """Keep stock U2 races visible while their lobby sockets are closed.
 
@@ -378,6 +392,9 @@ class ClassicOnlineApplication:
         return rooms
 
     def _runtime_status_snapshot(self) -> dict[str, object]:
+        mw_rooms = self.mw.sessions.status_snapshot() if self.settings.mw_pc_enabled else []
+        if self.xbox and not self.mixed:
+            mw_rooms.extend(self.xbox.sessions.status_snapshot())
         return {
             "component": "classic",
             "games": {
@@ -389,9 +406,8 @@ class ClassicOnlineApplication:
                 },
                 "most_wanted": {
                     "enabled": bool(self.enable_mw),
-                    "rooms": (
-                        self.mw.sessions.status_snapshot() if self.enable_mw else []
-                    ),
+                    "mode": self.settings.mw_mode if self.enable_mw else "disabled",
+                    "rooms": mw_rooms,
                 },
             },
         }
@@ -414,6 +430,10 @@ class ClassicOnlineApplication:
                 user_ids,
                 reason=event.disconnect_reason,
             )
+            if self.xbox and not self.mixed:
+                self.xbox.prelogin.enforce_account_policy(
+                    user_ids, reason=event.disconnect_reason,
+                )
 
         transport = self.live_connections.enforce(
             event,
@@ -483,7 +503,8 @@ class ClassicOnlineApplication:
         data: bytes,
         source: tuple[str, int],
     ) -> tuple[()]:
-        replies = self.race_relay.handle_channel(
+        relay = self.mixed or self.race_relay
+        replies = relay.handle_channel(
             data,
             source,
             channel,
@@ -565,13 +586,6 @@ class ClassicOnlineApplication:
             if self.account_policy_monitor is not None:
                 self.account_policy_monitor.start()
                 rollback.callback(self.account_policy_monitor.stop)
-            ipc_bound = (
-                self.carbon_messenger_ipc_receiver.start()
-                if self.carbon_messenger_ipc_receiver is not None
-                else None
-            )
-            if self.carbon_messenger_ipc_receiver is not None:
-                rollback.callback(self.carbon_messenger_ipc_receiver.stop)
             race_bounds: list[Endpoint] = []
             for listener in self.race_listeners:
                 race_bounds.append(listener.start())
@@ -593,13 +607,14 @@ class ClassicOnlineApplication:
                     *race_public_endpoints[1:],
                     unregistrar=self.race_relay.unregister_game,
                 )
-            if self.enable_mw:
+            if self.settings.mw_pc_enabled:
+                relay = self.mixed or self.race_relay
                 self.mw.prelogin.set_race_relay(
                     race_public,
-                    self.race_relay.register_shared_virtual_game,
+                    relay.register_shared_virtual_game,
                     *race_public_endpoints[1:],
-                    unregistrar=self.race_relay.unregister_game,
-                    handoff=self.race_relay.handoff_game,
+                    unregistrar=relay.unregister_game,
+                    handoff=self.mixed.handoff if self.mixed else self.race_relay.handoff_game,
                 )
             web_bound = self.web_listener.start()
             rollback.callback(self.web_listener.stop)
@@ -610,14 +625,33 @@ class ClassicOnlineApplication:
             self.web_gateway.set_messenger_public(messenger_public)
             if self.enable_u2:
                 self.u2.set_shared_endpoints(messenger_public, web_public)
-            if self.enable_mw:
+            if self.settings.mw_pc_enabled:
                 self.mw.set_shared_endpoints(messenger_public, web_public)
+            if self.xbox:
+                self.xbox.set_shared_endpoints(messenger_public, web_public)
+                if self.mixed:
+                    self.mixed.udp.start()
+                    rollback.callback(self.mixed.udp.stop)
+                self.xbox.start()
+                rollback.callback(self.xbox.stop)
             if self.enable_u2:
                 self.u2.start()
                 rollback.callback(self.u2.stop)
-            if self.enable_mw:
+            if self.settings.mw_pc_enabled:
                 self.mw.start()
                 rollback.callback(self.mw.stop)
+            if self.xbox_gateway:
+                self.xbox_gateway.start()
+                rollback.callback(self.xbox_gateway.stop)
+            # The launcher treats the IPC listener as the readiness signal.
+            # Bind it only after every requested game and gateway has started.
+            ipc_bound = (
+                self.carbon_messenger_ipc_receiver.start()
+                if self.carbon_messenger_ipc_receiver is not None
+                else None
+            )
+            if self.carbon_messenger_ipc_receiver is not None:
+                rollback.callback(self.carbon_messenger_ipc_receiver.stop)
             self.runtime_status.start()
             rollback.callback(self.runtime_status.stop)
             if self.web_social_events is not None:
@@ -666,8 +700,14 @@ class ClassicOnlineApplication:
         self.runtime_status.stop()
         if self.account_policy_monitor is not None:
             self.account_policy_monitor.stop()
-        if self.enable_mw:
+        if self.xbox_gateway:
+            self.xbox_gateway.stop()
+        if self.settings.mw_pc_enabled:
             self.mw.stop()
+        if self.xbox:
+            self.xbox.stop()
+        if self.mixed:
+            self.mixed.udp.stop()
         if self.enable_u2:
             self.u2.stop()
         self.messenger_listener.stop()

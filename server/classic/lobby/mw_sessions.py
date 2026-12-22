@@ -339,7 +339,7 @@ class ClassicMWSessionMixin:
                 ("AUX", aux_text),
                 ("AUXFL", 2629632),
                 ("RGB", 511),
-                ("PING", 425),
+                ("PING", context.mw_ping_ms),
                 ("SEED", 0),
                 ("FLAGS", "G" if active else ""),
                 ("SYNC", context.mw_user_sync),

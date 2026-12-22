@@ -10,9 +10,10 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from classic.ea.directory import SessionState
+from classic.ea.directory import GameSession, SessionState
 from classic.lobby.models import ClassicPreloginContext, ClassicPreloginReply
 from .mw_control_bridge import update_mw_control_projection
+from .mw_ping import UNKNOWN_PING
 
 if TYPE_CHECKING:
     from classic.protocols.frame import ClassicEAFrame
@@ -31,6 +32,9 @@ log = logging.getLogger("classic.protocols.prelogin")
 
 class ClassicPresenceMixin:
     """Handle Classic auxiliary state and online-presence projection."""
+
+    def _mw_echo_member_state(self, context, game: GameSession) -> bool:
+        return bool(game.ready_participants)
 
     def _dispatch_auxiliary(
         self,
@@ -77,6 +81,7 @@ class ClassicPresenceMixin:
                     persona=context.auth.persona or "Player",
                     aux=aux_text,
                     address=bridge_address,
+                    ping=context.mw_ping,
                     client_ip=(context.auth.client_ip or context.client_address),
                 )
             except Exception:
@@ -304,7 +309,7 @@ class ClassicPresenceMixin:
                             (member,),
                             exclude=identity.user_id,
                         )
-                        if game.ready_participants:
+                        if self._mw_echo_member_state(context, game):
                             # Retail projects one AUX author at a time: peers
                             # receive that author's +usm, while the author
                             # receives its own +who/+usm pair.  Replaying the
@@ -335,6 +340,9 @@ class ClassicPresenceMixin:
                     )
         return ClassicPreloginReply((self._auxiliary_frame(),), "auxiliary")
 
+
+    def _mw_online_address(self, viewer, target):
+        return (target.client_address if target else ""), ""
 
     def _dispatch_online(
         self,
@@ -499,9 +507,7 @@ class ClassicPresenceMixin:
                 if target is not None and target.auth.persona
                 else requested
             ) or "Player"
-            target_address = (
-                target.client_address if target is not None else ""
-            )
+            target_address, machine_address = self._mw_online_address(context, target)
             target_game_id = (
                 target.lobby_game_id if target is not None else 0
             )
@@ -575,7 +581,7 @@ class ClassicPresenceMixin:
                     ("M", target_persona),
                     ("F", ""),
                     ("A", target_address),
-                    ("P", 425),
+                    ("P", target.mw_ping_ms if target else UNKNOWN_PING),
                     ("S", ""),
                     ("G", display_game_id),
                     ("AT", ""),
@@ -585,7 +591,7 @@ class ClassicPresenceMixin:
                     ("LA", target_address),
                     ("HW", 0),
                     ("RP", 0),
-                    ("MA", ""),
+                    ("MA", machine_address),
                     ("LO", "enUS"),
                     ("X", aux_text),
                     ("US", userset.name if userset is not None else ""),
@@ -654,6 +660,7 @@ class ClassicPresenceMixin:
                     )
                 if (
                     target.mw_join_snapshot_pending_game_id == 0
+                    and not self._mw_native_join_reply(target)
                     and target.send_wire is not None
                 ):
                     target.send_wire(

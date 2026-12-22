@@ -14,6 +14,7 @@ Server:
 
 - Linux
 - Python 3.10 or newer with `sqlite3`
+- For MW Xbox support, install `requirements-xbox.txt` in the same Python environment as the launcher.
 
 Client build:
 
@@ -28,6 +29,7 @@ No original game files are included.
 ```bash
 git clone <repository-url>
 cd NFS-Online-Server
+python -m pip install -r requirements-xbox.txt
 python nfs_online.py check
 python nfs_online.py configure --public-host server.example.com
 python nfs_online.py create-account
@@ -74,6 +76,21 @@ clients/carbon/net_carbon.ini
 
 Change `PUBLIC_HOST` before an Internet deployment. Keep the Messenger IPC and standalone DLC listener bound to loopback unless they are placed behind a secured reverse proxy.
 
+### Most Wanted platforms
+
+Choose `MODE` under `[most_wanted]` in `config/server.toml`, then restart Classic. Run `./start.sh mw` for MW alone or `python nfs_online.py start --games u2,mw` for both Classic games. The launcher starts one Classic process. U2-only launches skip all MW listeners.
+
+| MODE | PC lobby | Xbox lobby | Room visibility |
+|---|---|---|---|
+| `pc` | Yes | No | PC only |
+| `xbox` | No | Yes | Xbox only |
+| `both` | Yes | Yes | Separate rooms per platform |
+| `crossplay` | Yes | Yes | Xbox hosts accept Xbox or PC guests. PC hosts accept PC guests and can opt into Xbox guests with `CROSSPLAY_PC_HOST`. |
+
+The supplied configuration selects `crossplay`. Xbox players can host mixed races by default. To allow PC hosts to accept Xbox guests, set the experimental `CROSSPLAY_PC_HOST` option to `true`. Older files without `MODE` select `pc`. Xbox modes require password authentication and the shared account database. Crossplay rooms with Xbox players support up to four players with the updated [Xbox adapter](server/classic/games/most_wanted/xbox360/README.md). An older single-peer adapter limits the room to two. Races with an Xbox player stay out of ranked results. The Xbox game and client bridge run separately on the player's device.
+
+Classic hosts the Xbox WebSocket adapter on loopback at `127.0.0.1:38082` (`XBOX_WS_PORT`). A reverse proxy provides TLS for remote clients. Stop any previous standalone adapter on that port before switching. See the [Xbox connection guide](server/classic/games/most_wanted/xbox360/README.md) for routes and limitations.
+
 ## Default ports
 
 | Service | Protocol | Port |
@@ -83,7 +100,10 @@ Change `PUBLIC_HOST` before an Internet deployment. Keep the Messenger IPC and s
 | U2 bootstrap | TCP | 20921 |
 | U2 lobby | TCP | 20922 |
 | U2/MW web and PREL | TCP | 20923 |
-| Most Wanted lobby | TCP | 30920 |
+| MW Xbox WebSocket adapter | TCP, loopback | 38082 |
+| MW Xbox directory and lobby | TCP, loopback | 30960, 10901 |
+| MW mixed race relay | UDP, loopback | 10901 |
+| Most Wanted PC lobby | TCP | 30920 |
 | Most Wanted bootstrap | TCP | 30921 |
 | U2/MW race relay | UDP | 20000 |
 | Carbon FESL | TCP | 18210 |

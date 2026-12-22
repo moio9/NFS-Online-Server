@@ -166,7 +166,7 @@ class CombinedRuntimeTests(unittest.TestCase):
         persona: str,
     ) -> None:
         userset_name = f"026.{persona}"
-        params = "V%3d192359%0aP%3d425%0aE%3d534735613%0aL%3d3%0aM%3d2%0a"
+        params = "V%3d192359%0aP%3d-1%0aE%3d534735613%0aL%3d3%0aM%3d2%0a"
         self._send(
             lobby,
             "ucre",
@@ -479,7 +479,7 @@ class CombinedRuntimeTests(unittest.TestCase):
                 self.assertEqual(host_online.command, "onln")
                 self.assertEqual(host_online.fields()["I"], "1")
                 self.assertEqual(host_online.fields()["F"], "")
-                self.assertEqual(host_online.fields()["P"], "425")
+                self.assertEqual(host_online.fields()["P"], "-1")
                 self.assertEqual(host_online.fields()["S"], "")
                 self.assertEqual(host_online.fields()["G"], "1")
                 self.assertEqual(host_online.fields()["CL"], "511")
@@ -489,7 +489,7 @@ class CombinedRuntimeTests(unittest.TestCase):
                     "026.MWDriver",
                 )
                 updated_params = (
-                    "V%3d192359%0aP%3d425%0aE%3d123456%0a"
+                    "V%3d192359%0aP%3d-1%0aE%3d123456%0a"
                     "L%3d3%0aM%3d2%0a"
                 )
                 self._send(
@@ -2749,7 +2749,9 @@ class CombinedRuntimeTests(unittest.TestCase):
 
 class ApplicationLifecycleTests(unittest.TestCase):
     def test_policy_monitor_stops_when_messenger_ipc_start_fails(self) -> None:
-        app = object.__new__(ClassicOnlineApplication)
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        app = ClassicOnlineApplication(CombinedRuntimeTests._settings(Path(temp.name)))
         app.account_policy_monitor = Mock()
         app.carbon_messenger_ipc_receiver = Mock()
         app.carbon_messenger_ipc_receiver.start.side_effect = RuntimeError(

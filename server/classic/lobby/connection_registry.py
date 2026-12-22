@@ -55,6 +55,10 @@ class ClassicConnectionRegistryMixin:
         with self._connections_lock:
             return self._connections.get(int(user_id))
 
+    def _mw_view_for(self, viewer):
+        """Select the recipient's wire profile for direct lobby notifications."""
+        return self
+
     def _send_users(
         self,
         user_ids: set[int],

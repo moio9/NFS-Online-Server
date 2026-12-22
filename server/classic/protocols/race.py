@@ -442,6 +442,13 @@ class ClassicRaceRelay:
                 if edge[0][0] == token or edge[1][0] == token:
                     self._directed_pending.pop(edge, None)
 
+            if hasattr(previous, "mw_peer_addresses"):
+                # The mixed relay waits for fresh guest admission. Keep PC
+                # owner sockets listening, but never send a new probe to an
+                # old guest port before that guest has rebound its edge.
+                for guest in guest_candidates:
+                    self._reset_mw_guest(owner, guest)
+
             self._game_tokens.pop(previous_key, None)
             self._game_tokens[replacement_key] = token
             self._token_to_game[token] = replacement
@@ -586,11 +593,20 @@ class ClassicRaceRelay:
             len(candidates),
         )
 
+    def _reset_mw_guest(self, owner, identity, keep_endpoint=None):
+        """Keep the listening PC owner's socket while retiring guest ports."""
+        owner_spoke = self._directed_endpoints.get((owner, identity))
+        self._purge_identity_transport(identity, keep_endpoint=keep_endpoint)
+        if owner_spoke is not None:
+            self._directed_endpoints[(owner, identity)] = owner_spoke
+
     def _confirm_mw_handoff_guest(
         self,
         identity: Identity,
         source: Address,
         payload: bytes,
+        *,
+        resolved_pair: bool = False,
     ) -> bool:
         """Replace one old guest edge after GJOI + fresh command 1."""
 
@@ -619,14 +635,11 @@ class ClassicRaceRelay:
         # immediately and provoke command 5 on that same host socket.  Waiting
         # for a brand-new owner socket deadlocks the live client: no command 5
         # is emitted until command 1 has first reached CommUDP.
-        owner_spoke = (
-            self._directed_endpoints.get((owner, identity))
-            if owner is not None
-            else None
-        )
-        self._purge_identity_transport(identity, keep_endpoint=source)
-        if owner is not None and owner_spoke is not None:
-            self._directed_endpoints[(owner, identity)] = owner_spoke
+        # With explicit per-viewer destinations, each incoming packet binds
+        # only its own directed edge. A global purge would also erase other
+        # guests' fresh probes and the reverse socket needed to answer them.
+        if not resolved_pair:
+            self._reset_mw_guest(owner, identity, keep_endpoint=source)
         remaining = tuple(candidate for candidate in candidates if candidate != identity)
         self._mw_handoff_rebind_order[token] = [
             candidate for candidate in queue if candidate != identity
@@ -785,6 +798,10 @@ class ClassicRaceRelay:
         if len(payload) != 8:
             return bytes(payload)
         command, current_token = struct.unpack("<II", payload)
+        game = self._token_to_game.get(token)
+        pair_tokens = getattr(game, "mw_pc_tokens", {})
+        if command in (1, 2, 5) and (recipient[1], sender[1]) in pair_tokens:
+            return struct.pack("<II", command, pair_tokens[recipient[1], sender[1]])
         owner_identity = self._owner(token)
         translated_token: int | None = None
         if (
@@ -1137,6 +1154,10 @@ class ClassicRaceRelay:
         token = target[0]
         participants = self._participants.get(token, ())
         if token not in self._mw_shared_port_tokens or target not in participants:
+            return None
+        # The mixed relay resolves each viewer explicitly. A stale virtual
+        # address must never fall back to guessing a participant.
+        if hasattr(self._token_to_game.get(token), "mw_peer_addresses"):
             return None
         owner = self._owner(token)
         if owner is None:
@@ -1848,12 +1869,31 @@ class ClassicRaceRelay:
                     )
                 )
 
+    def handle_mw_peer(self, game, sender, target, wire, source):
+        """Route an unambiguous per-viewer address through the native PC relay."""
+        with self._lock:
+            token = self._game_tokens.get(id(game))
+            if token is None or sender == target or not {sender, target} <= game.participants:
+                return ()
+            if len(wire) == 14 and self._bootstrap_command(wire[6:]):
+                game.mw_pc_tokens[sender, target] = struct.unpack_from("<I", wire, 10)[0]
+            route = ((token, sender), ((token, target),))
+            replies = self._handle_wrapped(wire, source, source_channel=0, peer_route=route)
+            result = []
+            for data, destination, identity in replies:
+                viewer = identity[1]
+                peer = target if viewer == sender else sender
+                address = game.mw_peer_addresses[viewer, peer]
+                result.append((self._wrap(address, MW_GAME_PORT, data[6:]), destination, 0))
+            return tuple(result)
+
     def _handle_wrapped(
         self,
         wire: bytes,
         source: Address,
         *,
         source_channel: int | None = None,
+        peer_route: Route | None = None,
     ) -> tuple[tuple[bytes, Address, Identity], ...]:
         """Route one ASI-wrapped packet and retain recipient identities."""
         decoded = self._decode(wire)
@@ -1873,7 +1913,7 @@ class ClassicRaceRelay:
             else 0
         )
         with self._lock:
-            route = self._resolve_wrapped_route(
+            route = peer_route or self._resolve_wrapped_route(
                 source,
                 source_channel,
                 target_host,
@@ -1903,6 +1943,7 @@ class ClassicRaceRelay:
                 source_identity,
                 source,
                 payload,
+                resolved_pair=peer_route is not None,
             )
             self._bind(source_identity, source)
             channelized_reply = (

@@ -86,6 +86,17 @@ class ServerSettings:
     race_listen: Endpoint = Endpoint("127.0.0.1", 0)
     race_public: Endpoint = Endpoint("127.0.0.1", 0)
     race_virtual_network: str = "100.64.0.0/10"
+    mw_mode: str = "pc"
+    mw_xbox_ws_port: int = 38082
+    mw_crossplay_pc_host: bool = False
+
+    @property
+    def mw_pc_enabled(self) -> bool:
+        return self.enable_mw and self.mw_mode != "xbox"
+
+    @property
+    def mw_xbox_enabled(self) -> bool:
+        return self.enable_mw and self.mw_mode in {"xbox", "both", "crossplay"}
 
     @classmethod
     def load(
@@ -118,6 +129,11 @@ class ServerSettings:
                 messenger_listen=Endpoint.parse(values.get("MESSENGER_LISTEN", "0.0.0.0:13505")),
                 enable_u2=_boolean_value(values.get("ENABLE_U2", "1"), name="ENABLE_U2"),
                 enable_mw=_boolean_value(values.get("ENABLE_MW", "1"), name="ENABLE_MW"),
+                mw_mode=values.get("MW_MODE", "pc").strip().casefold(),
+                mw_xbox_ws_port=int(values.get("MW_XBOX_WS_PORT", "38082")),
+                mw_crossplay_pc_host=_boolean_value(
+                    values.get("MW_CROSSPLAY_PC_HOST", "0"), name="MW_CROSSPLAY_PC_HOST",
+                ),
                 local_advertise_host=values.get("LOCAL_ADVERTISE_HOST", "127.0.0.1").strip() or "127.0.0.1",
                 messenger_public=Endpoint.parse(values.get("MESSENGER_PUBLIC", "127.0.0.1:13505")),
                 web_listen=Endpoint.parse(values.get("WEB_LISTEN", "0.0.0.0:20923")),
@@ -212,6 +228,8 @@ class ServerSettings:
 
         if not settings.local_advertise_host or ":" in settings.local_advertise_host or any(ch.isspace() for ch in settings.local_advertise_host):
             raise ValueError("LOCAL_ADVERTISE_HOST must be a hostname or IPv4 without port")
+        if settings.mw_xbox_enabled and settings.auth_mode != "password":
+            raise ValueError("MW Xbox requires AUTH_MODE=password")
         if settings.auth_mode not in {"open", "password"}:
             raise ValueError("AUTH_MODE must be open or password")
         if settings.u2_game_size_policy not in {"client", "server"}:

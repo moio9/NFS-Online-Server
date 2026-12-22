@@ -24,6 +24,7 @@ from classic.core.tcp import TCPListener
 from classic.ea.social import SocialService
 from classic.ea.ranking import ClassicRankingStore
 from classic.ea.directory import SessionDirectory
+from classic.lobby.mw_ping import MWLobbyPing
 
 from .auth import (
     ClassicActiveSessionRegistry,
@@ -31,6 +32,7 @@ from .auth import (
     ClassicAuthService,
 )
 from .bootstrap import ClassicBootstrapService, ClassicDirectoryRegistry
+from .frame import ClassicEAFrame
 from .prelogin import (
     ClassicPreloginContext,
     ClassicPreloginProfile,
@@ -221,6 +223,7 @@ class ClassicGameRuntime:
         idle_timeout: float | None,
         heartbeat_interval: float | None = None,
         heartbeat_ready: Callable[[], bool] | None = None,
+        probe_due: Callable[[float], bool] | None = None,
         heartbeat_wire: bytes | Callable[[], bytes] = b"",
         close_requested: Callable[[], bool] | None = None,
         close_reason: Callable[[], str] | None = None,
@@ -249,6 +252,42 @@ class ClassicGameRuntime:
             policy_reason = requested_reason()
             if policy_reason is not None:
                 return policy_reason
+            # Busy MW clients can postpone the idle heartbeat indefinitely.
+            # Check the probe deadline between batches, never mid-reply.
+            now = time.monotonic()
+            if (
+                next_heartbeat is not None
+                and (now >= next_heartbeat or (probe_due is not None and probe_due(now)))
+                and not (quiesced and quiesced())
+                and heartbeat_wire
+                and heartbeat_ready is not None
+                and heartbeat_ready()
+            ):
+                try:
+                    heartbeat_payload = bytes(
+                        heartbeat_wire()
+                        if callable(heartbeat_wire)
+                        else heartbeat_wire
+                    )
+                    if not heartbeat_payload:
+                        next_heartbeat = now + float(heartbeat_interval)
+                        continue
+                    if send_wire is None:
+                        conn.sendall(heartbeat_payload)
+                    elif not send_wire(heartbeat_payload):
+                        if quiesced is not None and quiesced():
+                            continue
+                        return "heartbeat-send-error"
+                except OSError as exc:
+                    return f"heartbeat-send-error:{exc.errno or 'unknown'}"
+                heartbeat_count += 1
+                next_heartbeat = now + float(heartbeat_interval)
+                if heartbeat_count == 1 or heartbeat_count % 10 == 0:
+                    log.info(
+                        "%s heartbeat sent: count=%d",
+                        service_name,
+                        heartbeat_count,
+                    )
             try:
                 data = conn.recv(8192)
             except socket.timeout:
@@ -263,38 +302,6 @@ class ClassicGameRuntime:
                     and now - last_activity >= idle_timeout
                 ):
                     return "idle-timeout"
-                if (
-                    next_heartbeat is not None
-                    and now >= next_heartbeat
-                    and heartbeat_wire
-                    and heartbeat_ready is not None
-                    and heartbeat_ready()
-                ):
-                    try:
-                        heartbeat_payload = bytes(
-                            heartbeat_wire()
-                            if callable(heartbeat_wire)
-                            else heartbeat_wire
-                        )
-                        if not heartbeat_payload:
-                            next_heartbeat = now + float(heartbeat_interval)
-                            continue
-                        if send_wire is None:
-                            conn.sendall(heartbeat_payload)
-                        elif not send_wire(heartbeat_payload):
-                            if quiesced is not None and quiesced():
-                                continue
-                            return "heartbeat-send-error"
-                    except OSError as exc:
-                        return f"heartbeat-send-error:{exc.errno or 'unknown'}"
-                    heartbeat_count += 1
-                    next_heartbeat = now + float(heartbeat_interval)
-                    if heartbeat_count == 1 or heartbeat_count % 10 == 0:
-                        log.info(
-                            "%s heartbeat sent: count=%d",
-                            service_name,
-                            heartbeat_count,
-                        )
                 continue
             except OSError as exc:
                 policy_reason = requested_reason()
@@ -433,7 +440,13 @@ class ClassicGameRuntime:
             auth=auth_context,
             client_address=addr[0],
             client_port=addr[1],
+            lobby_endpoint=addr,
         )
+        # Observe both periodic and join-time clocks on this exact socket,
+        # including Xbox clients behind the local WebSocket adapter.
+        ping = None
+        if self.game == GameId.MOST_WANTED and self.lobby_heartbeat_interval > 0:
+            ping = context.mw_ping = MWLobbyPing(self.lobby_heartbeat_interval)
         send_lock = Lock()
         dispatch_lock = Lock()
         policy_close = PolicyCloseGate()
@@ -443,6 +456,9 @@ class ClassicGameRuntime:
                 with send_lock:
                     if context.close_requested or policy_close.active:
                         return False
+                    if ping and frame.startswith(b"~png"):
+                        heartbeat, _ = ClassicEAFrame.decode_one(frame)
+                        ping.sent(heartbeat.fields().get("REF", ""))
                     conn.sendall(frame)
                 return True
             except OSError:
@@ -503,6 +519,8 @@ class ClassicGameRuntime:
 
         def dispatch_packet(packet):
             nonlocal registered_persona, registered_game_session
+            if ping and isinstance(packet, ClassicEAFrame) and packet.command == "~png":
+                ping.received(packet.fields().get("REF", ""))
             reply = self.prelogin.dispatch(packet, context)
             if (
                 context.auth.identity is not None
@@ -613,6 +631,9 @@ class ClassicGameRuntime:
                     else None
                 ),
                 heartbeat_ready=heartbeat_ready,
+                probe_due=(
+                    lambda now: context.persona_selected and ping.due(now, connected_at)
+                ) if ping else None,
                 heartbeat_wire=self.lobby_heartbeat_wire,
                 close_requested=lambda: (
                     context.close_requested or policy_close.expired()
@@ -623,6 +644,8 @@ class ClassicGameRuntime:
                 quiesced=lambda: policy_close.active,
             )
         finally:
+            if ping:
+                ping.close()
             if self.live_connections is not None:
                 self.live_connections.unregister(connection_id)
             persona = context.auth.persona or "<unauthenticated>"

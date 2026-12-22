@@ -133,5 +133,7 @@ class ClassicEAFrame:
             key, value = line.split("=", 1)
             name = key.strip().upper()
             if name:
-                result[name] = value.strip()
+                # Binary7 can start with 0x85 or 0xa0. Unicode strip()
+                # treats those valid session bytes as whitespace.
+                result[name] = value.strip(" ") if name in {"SESS", "PLATPARAMS"} else value.strip()
         return result

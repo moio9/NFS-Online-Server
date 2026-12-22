@@ -333,8 +333,9 @@ class ClassicGameCommandMixin:
                     # received `ugam`.  The owner's G=<new id> presence,
                     # followed by the updated userset, makes the client
                     # issue gjoi again against the replacement game.
+                    view = self._mw_view_for(peer)
                     pending_frames: list[bytes] = [
-                        self._mw_usm_frame(
+                        view._mw_usm_frame(
                             context,
                             game=game,
                             display_game_id=game.game_id,
@@ -342,7 +343,7 @@ class ClassicGameCommandMixin:
                     ]
                     if userset is not None:
                         pending_frames.append(
-                            self._mw_userset_frame("+ust", userset)
+                            view._mw_userset_frame("+ust", userset)
                         )
                     sent = all(sender(frame) for frame in pending_frames)
                     log.info(
@@ -387,6 +388,10 @@ class ClassicGameCommandMixin:
             "game_created",
         )
 
+
+    def _mw_native_join_reply(self, context: ClassicPreloginContext) -> bool:
+        """The guest receives its own platform-specific join response."""
+        return False
 
     def _dispatch_game_join(
         self,
@@ -542,6 +547,7 @@ class ClassicGameCommandMixin:
                 game.game_id,
                 identity.user_id,
                 supplied_password,
+                guest_limit=getattr(context, "mw_guest_limit", None),
                 persona=context.auth.persona,
                 address=context.client_address,
             )
@@ -1159,7 +1165,7 @@ class ClassicGameCommandMixin:
                 # newly committed members, and one final complete room object.
                 for viewer_id in set(game.participants) - {identity.user_id}:
                     viewer = self._context_for_user(viewer_id)
-                    if viewer is None or viewer.send_wire is None:
+                    if viewer is None or viewer.send_wire is None or self._mw_native_join_reply(viewer):
                         continue
                     for member_id, member_context, member in promoted:
                         if member_id == viewer_id:

@@ -41,7 +41,7 @@ def main() -> int:
         BUILD_VERSION,
         BUILD_PROFILE,
         "enabled" if settings.enable_u2 else "disabled",
-        "enabled" if settings.enable_mw else "disabled",
+        settings.mw_mode if settings.enable_mw else "disabled",
     )
 
     app = ClassicOnlineApplication(settings)

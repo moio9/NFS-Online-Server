@@ -193,6 +193,7 @@ class RoomLifecycleCoordinator:
                     False,
                     reason=f"ready-abort:{reason}",
                 )
+            race.pending_start_loading = None
             race.countdown_deadline = 0.0
             race.latest_match_timer = b""
             race.countdown_wire_deadline = 0.0

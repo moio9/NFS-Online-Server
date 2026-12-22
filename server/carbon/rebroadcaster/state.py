@@ -158,6 +158,7 @@ class EndpointWireState:
     latency_info_sent: bool = False
     race_ready_seen: bool = False
     gameplay_ready: bool = False
+    next_finish_timing_at: float = 0.0
     active_game_ready: bool = False
     match_timer_retry: RetrySchedule | None = None
     match_timer_sequence: int = 0
@@ -172,6 +173,11 @@ class EndpointWireState:
     world_state_log_not_before: float = 0.0
     world_state_footer_diagnostic_logged: bool = False
     pursuit_tag_log_not_before: float = 0.0
+
+
+# Ready handling and race start must agree on when countdown drift
+# requires a new deadline.
+READY_TIMER_DEADLINE_TOLERANCE_SECONDS = 0.050
 
 
 class ReadyStage(IntEnum):

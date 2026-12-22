@@ -1467,7 +1467,6 @@ class CarbonFESLService:
             "sessionState": "COMPLETE",
             "TXN": "Status",
             "props.{}": "2",
-            "props.{games}.[]": "0",
             "props.{resultType}": "NOSERVER",
             "id.id": session_id,
             "id.partition": partition,
@@ -1502,7 +1501,9 @@ class CarbonFESLService:
                 "id.partition": partition,
             }
         if resolution is None:
-            log.warning(
+            # An empty search is a normal step before the client requests resetServer.
+            log_result = log.info if request.is_find else log.warning
+            log_result(
                 "Carbon PlayNow result: persona=%s session_id=%s result=NOSERVER session_type=%s "
                 "allowed_types=%s concrete_type=%s",
                 persona,

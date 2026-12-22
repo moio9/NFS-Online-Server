@@ -10,6 +10,7 @@ from typing import Callable
 
 from carbon.accounts.identity import Identity, IdentityStore, SessionLease
 from carbon.fesl.frame import FESLFrame
+from carbon.core.compatibility import THEATER_PLATFORM
 from carbon.theater.directory import CarbonGameDirectory
 
 
@@ -639,7 +640,7 @@ class CarbonTheaterService:
                 self._reply(
                 "EGEG",
                 {
-                    "PL": "PC",
+                    "PL": THEATER_PLATFORM,
                     "TICKET": ticket,
                     "PID": str(participant.player_id),
                     "P": str(race_endpoint.port),

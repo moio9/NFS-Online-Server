@@ -11,9 +11,12 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, MutableMapping
 import logging
 
+from carbon.accounts.identity import ClientPlatform
 from carbon.gamemanager.session_codec import encode_active
 from carbon.gamemanager.session_object import (
     SESSION_OBJECT_CHUNK_OFFSETS,
+    SessionObjectError,
+    convert_remote_car,
     first_block_identity,
     is_session_object_complete,
     parse_session_object_block,
@@ -379,6 +382,19 @@ class SessionObjectCoordinator:
             remote_object_id=remote_object_id,
             remote_slot=remote_slot,
         )
+        source_platform = source_binding.participant.identity.client_platform
+        target_platform = destination_binding.participant.identity.client_platform
+        # UNKNOWN follows the existing PC session convention.
+        if (source_platform is ClientPlatform.XBOX360) != (target_platform is ClientPlatform.XBOX360):
+            try:
+                rewritten = convert_remote_car(rewritten)
+            except SessionObjectError as exc:
+                self.log.warning("Carbon GM skipped mixed car: gid=%s reason=%s", game.gid, exc)
+                return None
+            self.log.debug(
+                "Carbon GM converted remote car: gid=%s source=%s target=%s object=%d",
+                game.gid, source_platform.value, target_platform.value, remote_object_id,
+            )
         destination_wire.remote_object_ids.add(remote_object_id)
         destination_wire.published_remote_objects[source_key] = rewritten
         destination_wire.published_session_offsets.setdefault(source_key, set())

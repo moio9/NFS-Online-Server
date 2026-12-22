@@ -39,6 +39,7 @@ from carbon.gamemanager.race_session import (
 )
 from carbon.gamemanager.race_state import (
     GameRaceState,
+    PendingStartLoading,
     RacePhase,
     RoomAccess,
 )
@@ -50,6 +51,7 @@ from carbon.rebroadcaster.retry import RetryPolicy
 from carbon.rebroadcaster.state import (
     Address,
     EndpointWireState,
+    READY_TIMER_DEADLINE_TOLERANCE_SECONDS,
     ReadyEpoch,
     ReadyStage,
 )
@@ -59,7 +61,6 @@ from carbon.transport.prototunnel import TunnelDatagram, TunnelPacket
 
 _SEQUENCE_MASK = 0x0FFFFFFF
 _SEQUENCE_HALF = 0x08000000
-_READY_TIMER_DEADLINE_TOLERANCE_SECONDS = 0.050
 _ACTIVE_GAME_TIMER_RETRY_POLICY = RetryPolicy(0.5, 0.5, 1, 5.0)
 
 Replies = list[tuple[bytes, Address]]
@@ -130,7 +131,7 @@ class RaceStartCoordinator:
         drift = deadline - previous_deadline if race.countdown_generation_id else 0.0
         if (
             race.countdown_generation_id == 0
-            or abs(drift) > _READY_TIMER_DEADLINE_TOLERANCE_SECONDS
+            or abs(drift) > READY_TIMER_DEADLINE_TOLERANCE_SECONDS
         ):
             race.countdown_generation_id += 1
             race.countdown_initial_timer = current
@@ -701,6 +702,42 @@ class RaceStartCoordinator:
             target,
         )
 
+    @staticmethod
+    def _loading_connections(
+        endpoints: Sequence[RaceEndpoint],
+    ) -> frozenset[tuple[Address, int, float]]:
+        return frozenset(
+            (ep.address, ep.player_id, ep.wire.bound_at) for ep in endpoints
+        )
+
+    def poll_pending_startloading(
+        self, replies: Replies, game: CarbonGame, race: GameRaceState,
+        endpoints: Sequence[RaceEndpoint], *, now: float,
+    ) -> None:
+        pending = race.pending_start_loading
+        if pending is None:
+            return
+        if (race.phase not in (RacePhase.COUNTDOWN, RacePhase.COUNTDOWN_EXPIRED, RacePhase.START_LOCKED)
+                or race.room_access != RoomAccess.LOCKED
+                or race.countdown_generation_id != pending.generation
+                or race.countdown_deadline != pending.deadline
+                or len(endpoints) != len(game.participants)
+                or self._loading_connections(endpoints) != pending.connections
+                or not any(ep.is_host and ep.address == pending.source for ep in endpoints)
+                or not all(ep.wire.ready_requested and ep.wire.session_confirmed for ep in endpoints)):
+            race.pending_start_loading = None
+            self.log.info("Carbon GM pending StartLoading cancelled: gid=%s", game.gid)
+            return
+        if (race.phase == RacePhase.COUNTDOWN
+                and pending.deadline - now > max(0.0, race.start_delay_seconds)):
+            return
+        # The host can send this just once. Reuse the normal publication path
+        # including its session-object checks, per-peer footers and ACK windows.
+        race.pending_start_loading = None
+        self.broadcast_startloading(
+            replies, pending.source, game, race, endpoints, pending.body, now=now,
+        )
+
     def broadcast_startloading(
         self,
         replies: Replies,
@@ -709,8 +746,11 @@ class RaceStartCoordinator:
         race: GameRaceState,
         endpoints: Sequence[RaceEndpoint],
         body: bytes,
+        *,
+        now: float | None = None,
     ) -> None:
         endpoints = tuple(endpoints)
+        now = time.monotonic() if now is None else now
         if race.phase >= RacePhase.LOADING:
             return
         incomplete = [
@@ -732,7 +772,6 @@ class RaceStartCoordinator:
             )
             return
         if race.phase == RacePhase.COUNTDOWN:
-            now = time.monotonic()
             remaining = float(race.countdown_deadline) - now
             ready_barrier = (
                 len(endpoints) >= 2
@@ -760,13 +799,21 @@ class RaceStartCoordinator:
                     remaining,
                     len(endpoints),
                 )
+            elif (ready_barrier and deadline_valid and remaining > 0
+                    and len(endpoints) == len(game.participants)
+                    and any(ep.is_host and ep.address == source for ep in endpoints)
+                    and len(body) == 9 and logical_type(body) == OLMessageType.START_LOADING):
+                race.pending_start_loading = PendingStartLoading(
+                    source, bytes(body), race.countdown_generation_id,
+                    race.countdown_deadline, self._loading_connections(endpoints),
+                )
         if race.phase not in (RacePhase.COUNTDOWN_EXPIRED, RacePhase.START_LOCKED):
             self.log.info(
                 "Carbon GM release StartLoading deferred: gid=%s phase=%s "
                 "remaining=%.3f room_locked=%d",
                 game.gid,
                 race.phase.name,
-                float(race.countdown_deadline) - time.monotonic(),
+                float(race.countdown_deadline) - now,
                 int(race.room_access == RoomAccess.LOCKED),
             )
             return
@@ -790,9 +837,8 @@ class RaceStartCoordinator:
                 encoded,
                 confirmation="race-start-loading",
             )
-        loading_started_at = time.monotonic()
         race.mark_loading(
-            now=loading_started_at,
+            now=now,
             source_player_id=source_endpoint.player_id,
         )
         self.log.info(

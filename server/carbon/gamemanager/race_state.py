@@ -31,6 +31,17 @@ class RoomAccess(IntEnum):
     LOCKED = 1
 
 
+@dataclass(frozen=True)
+class PendingStartLoading:
+    """One host request, valid only for this countdown and these connections."""
+
+    source: tuple[str, int]
+    body: bytes
+    generation: int
+    deadline: float
+    connections: frozenset[tuple[tuple[str, int], int, float]]
+
+
 @dataclass
 class GameRaceState:
     attributes: bytes = b""
@@ -93,6 +104,7 @@ class GameRaceState:
     loading_player_ids: set[int] = field(default_factory=set)
     phase: RacePhase = RacePhase.SESSION_SETUP
     room_access: RoomAccess = RoomAccess.OPEN
+    pending_start_loading: PendingStartLoading | None = None
 
     def begin_countdown(self, now: float) -> bool:
         if self.phase != RacePhase.SESSION_SETUP:
@@ -101,6 +113,7 @@ class GameRaceState:
             raise RaceStateError(
                 f"countdown duration out of range: {self.countdown_duration}"
             )
+        self.pending_start_loading = None
         self.countdown_deadline = float(now) + float(self.countdown_duration)
         self.phase = RacePhase.COUNTDOWN
         return True
@@ -136,6 +149,7 @@ class GameRaceState:
                 f"invalid race transition: {self.phase.name} -> LOADING; "
                 "expected COUNTDOWN_EXPIRED or START_LOCKED"
             )
+        self.pending_start_loading = None
         self.phase = RacePhase.LOADING
         self.loading_started_at = 0.0 if now is None else float(now)
         self.loading_player_ids.clear()

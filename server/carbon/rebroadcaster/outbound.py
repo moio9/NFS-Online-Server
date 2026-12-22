@@ -360,6 +360,46 @@ class EndpointPublisher:
         )
         return sequence
 
+    def _race_retry(
+        self, wire: EndpointWireState, datagram: TunnelDatagram, label: str, encoded: bytes,
+    ) -> Callable[[], bytes] | None:
+        # A PC CommUDP retry retains the reliable sequence and record, but
+        # rides a new ProtoTunnel datagram. An old encrypted datagram can
+        # fall behind the receiver while world updates continue to arrive.
+        if (wire.clear_tunnel or not wire.gameplay_ready
+                or label not in {"session-latency-info", "race-result", "finish-timing"}
+                or len(datagram.packets) != 1):
+            return None
+        packet = datagram.packets[0]
+        if not isinstance(parse_channel_one(packet), CommUDPActive):
+            return None
+
+        # Preserve the initial exact result replay. Later attempts need
+        # a current envelope if the first one failed to close a gap.
+        exact_result_retry = label == "race-result"
+
+        def retry() -> bytes:
+            nonlocal exact_result_retry
+            if exact_result_retry:
+                exact_result_retry = False
+                return encoded
+            ack = (wire.last_client_sequence & _SEQUENCE_MASK).to_bytes(4, "big")
+            active = packet.payload[:4] + ack + packet.payload[8:]
+            fresh = TunnelDatagram(wire.next_offset_words, (TunnelPacket(1, active),))
+            return self._encode_and_advance(wire, fresh)
+
+        return retry
+
+    def _encode_and_advance(self, wire: EndpointWireState, datagram: TunnelDatagram) -> bytes:
+        encoded = (
+            encode_clear_datagram(datagram)
+            if wire.clear_tunnel else datagram.encode(wire.tunnel_key or self.key)
+        )
+        # Only the low 16 bits appear on the wire. Keep the full stream position.
+        step = max(1, (cipher_region_size(datagram.packets) + 3) // 4)
+        wire.next_offset_words = int(datagram.offset_words) + step
+        return encoded
+
     def append_datagram(
         self,
         replies: list[tuple[bytes, Address]],
@@ -407,10 +447,7 @@ class EndpointPublisher:
                     len(logical),
                     logical.hex(),
                 )
-        encoded = (
-            encode_clear_datagram(datagram)
-            if wire.clear_tunnel else datagram.encode(wire.tunnel_key or self.key)
-        )
+        encoded = self._encode_and_advance(wire, datagram)
         pending = self.join_ack_barrier.pending(destination)
         sequences = (
             tuple(
@@ -443,12 +480,8 @@ class EndpointPublisher:
                     final_sequence=sequences[-1],
                     label=confirmation,
                     application_confirmation=application_confirmation,
+                    retry_record=self._race_retry(wire, datagram, confirmation, encoded),
                 )
-        encrypted_length = cipher_region_size(datagram.packets)
-        step = max(1, (encrypted_length + 3) // 4)
-        # ProtoTunnel exposes only the low 16 bits in its UDP header. Its RC4
-        # keystream remains continuous across that wrap.
-        wire.next_offset_words = int(datagram.offset_words) + step
 
     def append_packet_batches(
         self,

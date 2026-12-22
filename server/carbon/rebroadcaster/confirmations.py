@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import MutableMapping, Sequence
+from collections.abc import Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 import logging
 import time
@@ -20,7 +20,7 @@ _CONFIRMATION_RETRY_POLICY = RetryPolicy(0.25, 2.0, 16, 45.0)
 
 @dataclass
 class PendingConfirmation:
-    """Exact encrypted records retained until their final sequence is ACKed."""
+    """Retain the original records and optionally refresh only the transport envelope."""
 
     label: str
     records: tuple[bytes, ...]
@@ -30,6 +30,12 @@ class PendingConfirmation:
     application_confirmation: bool = False
     transport_acknowledged: bool = False
     exhausted_logged: bool = False
+    retry_record: Callable[[], bytes] | None = None
+
+    def retransmit(self) -> tuple[bytes, ...]:
+        if self.retry_record is not None:
+            return (self.retry_record(),)
+        return self.records
 
 
 class ConfirmationManager:
@@ -120,6 +126,7 @@ class ConfirmationManager:
         final_sequence: int,
         label: str,
         application_confirmation: bool = False,
+        retry_record: Callable[[], bytes] | None = None,
         now: float | None = None,
     ) -> PendingConfirmation | None:
         """Retain one exact wire window for a later inbound confirmation."""
@@ -144,6 +151,7 @@ class ConfirmationManager:
             final_sequence=final,
             retry=self.retry_policy.begin(opened_at),
             application_confirmation=bool(application_confirmation),
+            retry_record=retry_record,
         )
         pending.append(window)
         self.log.debug(
@@ -295,7 +303,7 @@ class ConfirmationManager:
                     continue
                 if not window.retry.due(current):
                     continue
-                replies.extend((record, address) for record in window.records)
+                replies.extend((record, address) for record in window.retransmit())
                 delay = window.retry.record_retry(current)
                 self.log.info(
                     "Carbon GM confirmation retried: dst=%s:%d label=%s "
@@ -332,7 +340,7 @@ class ConfirmationManager:
         replies = [
             (record, address)
             for window in pending
-            for record in window.records
+            for record in window.retransmit()
         ]
         if not replies:
             return []

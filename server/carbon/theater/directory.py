@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import md5
 import ipaddress
 import logging
+import os
+from pathlib import Path
 import socket
 from threading import RLock
 import time
@@ -13,6 +15,12 @@ from typing import Callable
 from uuid import uuid4
 
 from carbon.accounts.identity import Identity, MAX_CARBON_WIRE_PLAYER_ID
+from carbon.core.compatibility import (
+    DEFAULT_DEDICATED_NAME,
+    DEFAULT_GAME_VERSION,
+    DEFAULT_LOCATION,
+    THEATER_PLATFORM,
+)
 from carbon.core.config import Endpoint
 from carbon.ea.directory import GameSession, SessionDirectory
 from carbon.theater.matchmaking import (
@@ -35,6 +43,15 @@ from carbon.theater.matchmaking import (
 
 
 log = logging.getLogger(__name__)
+
+# Legacy Theater value advertised in EKEY and SECRET. Deployments can
+# supply their own value through CarbonGameDirectory(ekey=...).
+_DEFAULT_THEATER_EKEY = "9181081919"
+
+# The counter increments before allocation. Keep the historical first
+# GID as a floor and stagger fresh sequences across 10,000 starting IDs.
+_GID_SEQUENCE_MIN = 235_278
+_GID_SEQUENCE_SPREAD = 10_000
 
 
 def _direct_local_race_endpoint(internal_ip: str, port: int) -> Endpoint | None:
@@ -136,6 +153,10 @@ class CarbonGame:
     completed_invite_entries: set[int] = field(default_factory=set)
     server_hosted: bool = False
     allocator_user_id: int | None = None
+    # A room allocated by an empty PlayNow search may be returned to the same
+    # searcher on a retry. Explicit resetServer allocations remain hidden from
+    # their owner until EGAM, as before.
+    auto_created: bool = False
     coop_match_help_type: str | None = None
     # GameManager owns the live Ready/race access lock while FESL owns public
     # matchmaking. Keep the bridge explicit so an otherwise state=1 room
@@ -204,7 +225,7 @@ class CarbonGame:
             "HU": host_user_id,
             "V": self.properties.get("V", "1.0"),
             "B-version": self.properties.get("B-version", ""),
-            "PL": self.properties.get("PL", "PC"),
+            "PL": self.properties.get("PL", THEATER_PLATFORM),
             "J": self.properties.get("J", "O"),
         }
         row.update(
@@ -270,7 +291,7 @@ class CarbonGame:
         fields = {
             "version": property_value(
                 "version",
-                row.get("B-version", "298_prod_server+22012b18"),
+                row.get("B-version", DEFAULT_GAME_VERSION),
             ),
             "matchmaking_state": property_value("matchmaking_state", "0"),
             "game_type": game_type,
@@ -294,7 +315,7 @@ class CarbonGame:
                 DEDICATED_DEFAULTS["collision_detection"],
             ),
             "player_dnf": property_value("player_dnf"),
-            "location": property_value("location", "WH-EU"),
+            "location": property_value("location", DEFAULT_LOCATION),
             **race_fields,
             # These are the standard Theater population fields.  The client
             # session object uses them for the current/max player display.
@@ -343,11 +364,13 @@ class CarbonGameDirectory:
         race_endpoint: Endpoint,
         *,
         local_race_endpoint: Endpoint | None = None,
-        ekey: str = "9181081919",
+        ekey: str = _DEFAULT_THEATER_EKEY,
         server_huid: int = 799_270_239,
         player_id_resolver: Callable[[Identity], int] | None = None,
         challenge_quick_join_before_ready: bool = False,
         challenge_quick_join_after_ready: bool = False,
+        auto_create_on_empty_search: bool = False,
+        gid_sequence_path: str | Path | None = None,
         local_route_resolver: Callable[[str, int], Endpoint | None] | None = None,
     ) -> None:
         self.race_endpoint = race_endpoint
@@ -364,11 +387,64 @@ class CarbonGameDirectory:
         self.challenge_quick_join_after_ready = bool(
             challenge_quick_join_after_ready
         )
+        self.auto_create_on_empty_search = bool(auto_create_on_empty_search)
+        self._gid_sequence_path = (
+            Path(gid_sequence_path) if gid_sequence_path else None
+        )
+        self._gid_sequence_warning_logged = False
         self.sessions = SessionDirectory()
         self._lock = RLock()
         self._games: dict[str, CarbonGame] = {}
-        self._next_gid = 235_278
+        self._next_gid = self._load_gid_sequence()
         self._next_participant_descriptor_handle = 100
+
+    def _load_gid_sequence(self) -> int:
+        """Read the last GID from disk, or start at a fresh time-based seed.
+
+        Carbon clients cache room identity. Reusing 235279 after every process
+        restart can make a new room inherit stale client state, so the fallback
+        seed advances with wall-clock time even before the first write.
+        """
+        path = self._gid_sequence_path
+        if path is not None:
+            try:
+                text = path.read_text(encoding="ascii").strip()
+                if text:
+                    return max(_GID_SEQUENCE_MIN, int(text))
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError) as exc:
+                log.warning(
+                    "Carbon GID sequence could not be read from %s: %s",
+                    path,
+                    exc,
+                )
+        return _GID_SEQUENCE_MIN + int(time.time()) % _GID_SEQUENCE_SPREAD
+
+    def _persist_gid_sequence(self) -> None:
+        path = self._gid_sequence_path
+        if path is None:
+            return
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(f"{self._next_gid}\n", encoding="ascii")
+            os.replace(temporary, path)
+        except OSError as exc:
+            if not self._gid_sequence_warning_logged:
+                self._gid_sequence_warning_logged = True
+                log.warning(
+                    "Carbon GID sequence could not be persisted to %s: %s",
+                    path,
+                    exc,
+                )
+        finally:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
 
     def race_endpoint_for(
         self,
@@ -447,11 +523,9 @@ class CarbonGameDirectory:
 
     @staticmethod
     def _ugid(gid: str) -> str:
-        # GID allocation restarts with the process, but UGID identifies the
-        # concrete room instance to the stock client.  Deriving it only from
-        # GID made the first room after every restart reuse the same identity,
-        # allowing cached Challenge event details (track/tier) to leak into a
-        # newly created room with the same numeric GID.
+        # UGID identifies the concrete room instance to the stock client.
+        # Keep it independent of GID even though the GID sequence now also
+        # survives process restarts.
         del gid
         return str(uuid4())
 
@@ -462,6 +536,7 @@ class CarbonGameDirectory:
         *,
         server_hosted: bool = False,
         play_now_request: PlayNowRequest | None = None,
+        auto_created: bool = False,
     ) -> CarbonGame:
         values = dict(fields or {})
         request = play_now_request or parse_request(values)
@@ -481,7 +556,7 @@ class CarbonGameDirectory:
                 minimum=2,
                 maximum=8,
             )
-            version = values.get("B-U-version", values.get("B-version", "298_prod_server+22012b18"))
+            version = values.get("B-U-version", values.get("B-version", DEFAULT_GAME_VERSION))
             # Retail GameManager uses game_type to identify ranked rooms. If
             # a client supplies only an explicit ranked option, derive the
             # missing type before constructing GDAT and session attributes.
@@ -502,6 +577,7 @@ class CarbonGameDirectory:
         with self._lock:
             self._next_gid += 1
             gid = str(self._next_gid)
+            self._persist_gid_sequence()
             host_identity = (
                 Identity(
                     "nfsdevserver",
@@ -520,10 +596,10 @@ class CarbonGameDirectory:
                 include_owner=not server_hosted,
             )
             properties = {
-                "N": values.get("N", "NFSC_WH_63" if server_hosted else f"LOCALCarbon-{gid}"),
+                "N": values.get("N", DEFAULT_DEDICATED_NAME if server_hosted else f"LOCALCarbon-{gid}"),
                 "J": values.get("J", values.get("JOIN", "O")) or "O",
                 "PW": values.get("PW", "0"),
-                "PL": "PC",
+                "PL": THEATER_PLATFORM,
                 "V": "1.0",
                 "TYPE": "G",
                 "I": self.race_endpoint.host,
@@ -579,6 +655,7 @@ class CarbonGameDirectory:
                 participants=participants,
                 server_hosted=server_hosted,
                 allocator_user_id=identity.user_id if server_hosted else None,
+                auto_created=bool(auto_created and server_hosted),
                 coop_match_help_type=coop_match_help_type,
                 # The stock Unranked Quick Search includes game types 1|2 and
                 # state 1.  A waiting Challenge requester publishes type 2,
@@ -847,6 +924,57 @@ class CarbonGameDirectory:
             game.completed_invite_entries.add(participant.identity.user_id)
             return len(game.completed_invite_entries) != before
 
+    def _auto_create_for_search(
+        self,
+        identity: Identity,
+        fields: dict[str, str],
+        request: PlayNowRequest,
+    ) -> CarbonPlayNowResolution | None:
+        """Turn an empty normal Quick Search into a default dedicated room.
+
+        Challenge/Career Assist searches are deliberately excluded: those are
+        find-only and must not turn into an unrelated Unranked room. For the
+        stock 0|2 and 1|2 Quick Search filters, allocate the corresponding
+        room and let the searching client continue through GDAT/EGAM.
+        """
+        chosen_type = next(
+            (
+                game_type
+                for game_type in ("0", "1")
+                if game_type in request.allowed_game_types
+            ),
+            None,
+        )
+        if chosen_type is None:
+            return None
+        create_request = replace(
+            request,
+            session_type="resetserver",
+            allowed_game_types=frozenset({chosen_type}),
+            concrete_game_type=chosen_type,
+            matchmaking_states=frozenset({"1"}),
+        )
+        game = self.create(
+            identity,
+            fields,
+            server_hosted=True,
+            play_now_request=create_request,
+            auto_created=True,
+        )
+        fit = match_fit(fields, game.properties, reject_incompatible=False)
+        resolved_fit = 1.0 if fit is None else fit
+        log.info(
+            "Carbon PlayNow auto-created room for empty search: persona=%s gid=%s "
+            "fit=%.4f game_type=%s state=%s game_mode=%s",
+            identity.persona,
+            game.gid,
+            resolved_fit,
+            game.properties.get("B-U-game_type", "?"),
+            game.properties.get("B-U-matchmaking_state", "?"),
+            game.properties.get("B-U-game_mode", "?"),
+        )
+        return CarbonPlayNowResolution(game, resolved_fit, True)
+
     def resolve_play_now(
         self,
         identity: Identity,
@@ -879,10 +1007,15 @@ class CarbonGameDirectory:
                     if identity.user_id in game.participants:
                         rejected_member += 1
                         continue
-                    if game.allocator_user_id == identity.user_id:
-                        # A failed PlayNow attempt can leave an allocated room
-                        # without an EGAM participant. Do not feed that stale
-                        # room back to the same requester on the next probe.
+                    if (
+                        game.allocator_user_id == identity.user_id
+                        and not game.auto_created
+                    ):
+                        # A failed explicit PlayNow attempt can leave an
+                        # allocated room without an EGAM participant. Do not
+                        # feed that stale room back to the same requester.
+                        # Empty-search allocations are different: returning the
+                        # same automatic room on retry avoids room spam.
                         rejected_allocator += 1
                         continue
                     match_properties = _match_properties(game)
@@ -917,6 +1050,14 @@ class CarbonGameDirectory:
                 rejected_fit,
             )
             if not candidates:
+                if self.auto_create_on_empty_search:
+                    auto_created = self._auto_create_for_search(
+                        identity,
+                        fields,
+                        request,
+                    )
+                    if auto_created is not None:
+                        return auto_created
                 return None
             # Highest fit wins; lower GID is a stable tie-breaker.
             fit, game = max(candidates, key=lambda item: (item[0], -int(item[1].gid)))
@@ -940,7 +1081,9 @@ class CarbonGameDirectory:
             # preceding findServer(0|2/1|2).  Pair that narrow signature with
             # an active waiting game_type=2 requester before allocating a new
             # dedicated room.
-            if is_direct_coop_helper_reset(fields, request):
+            helper_reset = is_direct_coop_helper_reset(fields, request)
+            fallback_auto_created = False
+            if helper_reset:
                 candidates: list[CarbonGame] = []
                 with self._lock:
                     for game in self._games.values():
@@ -984,6 +1127,22 @@ class CarbonGameDirectory:
                         game.session.capacity,
                     )
                     return CarbonPlayNowResolution(game, resolved_fit, False)
+                if self.auto_create_on_empty_search:
+                    # No waiting Career/Challenge requester exists.  Retail can
+                    # still fall back to a normal default room for this
+                    # no-selection reset. Publish it as an open (state=1) room
+                    # instead of the helper's closed state=0 search shape.
+                    request = replace(
+                        request,
+                        matchmaking_states=frozenset({"1"}),
+                    )
+                    fallback_auto_created = True
+                    log.info(
+                        "Carbon PlayNow helper reset without candidate: "
+                        "persona=%s falling back to open default game_type=%s",
+                        identity.persona,
+                        request.concrete_game_type,
+                    )
 
             # Ordinary resetServer is an allocation operation. It must use one
             # concrete type and must not revive an unrelated old room.
@@ -1001,6 +1160,7 @@ class CarbonGameDirectory:
                 fields,
                 server_hosted=True,
                 play_now_request=request,
+                auto_created=fallback_auto_created,
             )
             fit = match_fit(fields, game.properties, reject_incompatible=False)
             resolved_fit = 1.0 if fit is None else fit

@@ -151,6 +151,12 @@ class CarbonApplication:
             challenge_quick_join_after_ready=(
                 settings.carbon_challenge_quick_join_after_ready
             ),
+            auto_create_on_empty_search=settings.carbon_play_now_auto_create,
+            gid_sequence_path=(
+                Path(settings.account_data_path).with_name("gid_sequence")
+                if settings.account_data_path
+                else None
+            ),
         )
         self.fesl = CarbonFESLService(
             CarbonEndpoints(

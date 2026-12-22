@@ -17,6 +17,7 @@ from carbon.rebroadcaster.ready_seed import ReadySeedCoordinator
 from carbon.rebroadcaster.state import (
     Address,
     EndpointWireState,
+    READY_TIMER_DEADLINE_TOLERANCE_SECONDS,
     ReadyEpoch,
     ReadyStage,
 )
@@ -30,7 +31,6 @@ from carbon.transport.prototunnel import TunnelDatagram, TunnelPacket
 
 
 _SEQUENCE_MASK = 0x0FFFFFFF
-_READY_TIMER_DEADLINE_TOLERANCE_SECONDS = 0.050
 
 Replies = list[tuple[bytes, Address]]
 SessionEndpoints = Callable[[str], tuple[Address, ...]]
@@ -168,7 +168,7 @@ class ReadyEpochCoordinator:
         deadline = self._timer_logical_deadline(timer)
         if (
             abs(deadline - epoch.wire_deadline)
-            > _READY_TIMER_DEADLINE_TOLERANCE_SECONDS
+            > READY_TIMER_DEADLINE_TOLERANCE_SECONDS
         ):
             self.log.info(
                 "Carbon GM ReadyEpoch native bundle rejected: gid=%s gen=%d "
@@ -304,7 +304,7 @@ class ReadyEpochCoordinator:
             return set()
         deadline = self._timer_logical_deadline(timer)
         drift = deadline - epoch.wire_deadline
-        if abs(drift) > _READY_TIMER_DEADLINE_TOLERANCE_SECONDS:
+        if abs(drift) > READY_TIMER_DEADLINE_TOLERANCE_SECONDS:
             self.log.info(
                 "Carbon GM ReadyEpoch snapshot rejected: gid=%s gen=%d "
                 "reason=deadline-drift drift_ms=%.3f",

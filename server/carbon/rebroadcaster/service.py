@@ -93,6 +93,8 @@ from carbon.transport.prototunnel import (
 log = logging.getLogger(__name__)
 _SEQUENCE_MASK = 0x0FFFFFFF
 _SETUP_REPLY_SPACING_SECONDS = 0.012
+# Per endpoint, bound both out-of-order uploads waiting for offset zero
+# and the history used to discard late fragments after a car change.
 _MAX_PENDING_SESSION_OBJECTS = 4
 _MAX_RETIRED_SESSION_OBJECTS = 8
 
@@ -1528,6 +1530,36 @@ class CarbonRebroadcasterService:
             binding,
         )
 
+    def _poll_finish_timing(
+        self, replies: list[tuple[bytes, Address]], game: CarbonGame,
+        race: GameRaceState, now: float,
+    ) -> None:
+        """Keep the link active after car-state traffic stops at the finish."""
+        if race.phase not in (RacePhase.RACING, RacePhase.FINISHED):
+            return
+        tracker = self.race_results.trackers.get(game.gid)
+        if tracker is None:
+            return
+        for address in self.session_endpoints(game.gid):
+            wire = self._wire.get(address)
+            binding = self._bindings.get(address)
+            if (wire is None or binding is None or not wire.gameplay_ready
+                    or len(wire.last_client_footer) != 12 or now < wire.next_finish_timing_at):
+                continue
+            profile = binding.participant.identity.profile_id
+            if (race.phase is RacePhase.RACING and profile not in tracker.reports
+                    and tracker.car_by_profile.get(profile) not in tracker.finish_signals):
+                continue
+            # One outstanding sequenced timing record per recipient. CommUDP
+            # ACKs retire it independently of the result reports.
+            if any(w.label == "finish-timing" for w in self.confirmations.pending(address)):
+                continue
+            self.outbound.append_active_body(
+                replies, address, self._server_footer_from_client(wire.last_client_footer) + b"\x40",
+                confirmation="finish-timing",
+            )
+            wire.next_finish_timing_at = now + 1.0
+
     def poll_retries(
         self,
         *,
@@ -1546,11 +1578,17 @@ class CarbonRebroadcasterService:
                 race = self._race.get(game.gid)
                 if race is None:
                     continue
+                self._poll_finish_timing(replies, game, race, current)
+                endpoints = self._race_start_endpoint_snapshots(game.gid)
+                if race.pending_start_loading is not None:
+                    self.race_start.poll_pending_startloading(
+                        replies, game, race, endpoints, now=current,
+                    )
                 self.race_start.poll_loading_ready_fallback(
                     replies,
                     game,
                     race,
-                    self._race_start_endpoint_snapshots(game.gid),
+                    endpoints,
                     now=current,
                     fallback_seconds=self.loading_ready_fallback_seconds,
                 )

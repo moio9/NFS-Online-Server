@@ -13,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from carbon.core.compatibility import CROSSPLAY_VERSIONS, DEFAULT_GAME_VERSION
+
 
 PLAY_NOW_PREFIX = "players.0.props."
 
@@ -294,7 +296,7 @@ def resolved_dedicated_properties(fields: dict[str, str], request: PlayNowReques
     if game_type not in {"0", "1", "2"}:
         raise ValueError("dedicated PlayNow creation requires concrete game_type 0, 1 or 2")
 
-    version = request.version or "298_prod_server+22012b18"
+    version = request.version or DEFAULT_GAME_VERSION
     state = next(iter(request.matchmaking_states), "1")
     if state not in {"0", "1"}:
         state = "1"
@@ -547,6 +549,13 @@ def strict_match(request: PlayNowRequest, properties: dict[str, str]) -> bool:
         and not is_coop_state_bridge(request, properties)
     ):
         return False
-    if request.version and str(properties.get("B-U-version", "")) != request.version:
-        return False
-    return True
+    host_version = str(properties.get("B-U-version", ""))
+    if not request.version or request.version == host_version:
+        return True
+    return (
+        request.is_find
+        and game_type in {"0", "1"}
+        and state == "1"
+        and request.version in CROSSPLAY_VERSIONS
+        and host_version in CROSSPLAY_VERSIONS
+    )

@@ -12,6 +12,7 @@ from enum import IntEnum
 import struct
 from typing import Mapping
 
+from carbon.core.compatibility import DEFAULT_GAME_VERSION, DEFAULT_LOCATION
 from carbon.gamemanager.protocol import (
     GMMessageType,
     LOGICAL_PREFIX,
@@ -60,7 +61,7 @@ SESSION_ATTRIBUTE_NAMES = (
 )
 
 SESSION_ATTRIBUTE_DEFAULTS: dict[str, str] = {
-    "version": "298_prod_server+22012b18",
+    "version": DEFAULT_GAME_VERSION,
     "matchmaking_state": "0",
     "game_type": "1",
     "help_type": "0",
@@ -74,7 +75,7 @@ SESSION_ATTRIBUTE_DEFAULTS: dict[str, str] = {
     "n2o": "",
     "collision_detection": "",
     "player_dnf": "",
-    "location": "WH-EU",
+    "location": DEFAULT_LOCATION,
     "race_type_circuit": "",
     "race_type_sprint": "",
     "race_type_canyon_due": "",

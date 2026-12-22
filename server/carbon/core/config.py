@@ -65,6 +65,7 @@ class ServerSettings:
     account_sqlite_busy_timeout_ms: int = 5_000
     carbon_challenge_quick_join_before_ready: bool = False
     carbon_challenge_quick_join_after_ready: bool = False
+    carbon_play_now_auto_create: bool = False
     carbon_join_timeout_seconds: float = 45.0
     carbon_race_idle_timeout_seconds: float = 60.0
     carbon_loading_ready_fallback_seconds: float = 8.0
@@ -121,6 +122,10 @@ class ServerSettings:
             challenge_quick_join_after_ready = _boolean_value(
                 values.get("CARBON_CHALLENGE_QUICK_JOIN_AFTER_READY", "0"),
                 name="CARBON_CHALLENGE_QUICK_JOIN_AFTER_READY",
+            )
+            play_now_auto_create = _boolean_value(
+                values.get("CARBON_PLAY_NOW_AUTO_CREATE", "0"),
+                name="CARBON_PLAY_NOW_AUTO_CREATE",
             )
             dlc_store_enabled = _boolean_value(
                 values.get("CARBON_DLC_STORE_ENABLED", "0"),
@@ -187,6 +192,7 @@ class ServerSettings:
                 ),
                 carbon_challenge_quick_join_before_ready=challenge_quick_join_before_ready,
                 carbon_challenge_quick_join_after_ready=challenge_quick_join_after_ready,
+                carbon_play_now_auto_create=play_now_auto_create,
                 carbon_join_timeout_seconds=float(
                     values.get("CARBON_JOIN_TIMEOUT_SECONDS", "45")
                 ),

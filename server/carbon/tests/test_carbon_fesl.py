@@ -809,6 +809,49 @@ class CarbonFESLServiceTests(unittest.TestCase):
         self.assertEqual([reply.fields["TXN"] for reply in replies], ["Start", "Status"])
         self.assertEqual(replies[1].fields["props.{resultType}"], "NOSERVER")
 
+    def test_play_now_empty_search_auto_creates_a_default_room(self) -> None:
+        identities = IdentityStore(token_factory=lambda: "auto-search-key.")
+        games = CarbonGameDirectory(
+            Endpoint("127.0.0.1", 19118),
+            auto_create_on_empty_search=True,
+        )
+        service = CarbonFESLService(
+            CarbonEndpoints("127.0.0.1", 13505, "127.0.0.1", 18215),
+            identities,
+            games,
+            authentication_mode="open",
+        )
+        connection = FESLConnection()
+        service.dispatch(
+            FESLFrame.from_fields(
+                "acct",
+                {"TXN": "Login", "name": "AutoSearch"},
+                transaction=22,
+            ),
+            connection,
+        )
+        replies = service.dispatch(
+            FESLFrame.from_fields(
+                "pnow",
+                {
+                    "TXN": "Start",
+                    "players.0.props.{sessionType}": "findServer",
+                    "players.0.props.{filter-game_type}": "1|2",
+                    "players.0.props.{filter-matchmaking_state}": "1",
+                },
+                transaction=23,
+            ),
+            connection,
+        )
+        self.assertEqual(replies[-1].fields["props.{resultType}"], "JOIN")
+        game = games.list()[0]
+        self.assertEqual(replies[-1].fields["props.{games}.0.gid"], game.gid)
+        self.assertTrue(game.server_hosted)
+        self.assertTrue(game.auto_created)
+        self.assertEqual(game.properties["B-U-game_type"], "1")
+        self.assertEqual(game.properties["B-U-matchmaking_state"], "1")
+        self.assertEqual(game.participants, {})
+
     def test_play_now_creation_is_visible_to_theater_directory(self) -> None:
         identities = IdentityStore(token_factory=lambda: "shared-key.")
         games = CarbonGameDirectory(Endpoint("127.0.0.1", 19118))

@@ -1,5 +1,7 @@
 """Capture/decompilation-driven Carbon PlayNow matchmaking tests."""
 
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -223,6 +225,86 @@ class CarbonPlayNowMatchingTests(unittest.TestCase):
         self.assertIsNone(self.games.resolve_play_now(self.first, find_fields("0|2")))
         self.assertIsNotNone(self.games.resolve_play_now(self.second, find_fields("0|2")))
 
+    def test_empty_unranked_search_auto_creates_a_default_room(self) -> None:
+        games = CarbonGameDirectory(
+            Endpoint("127.0.0.1", 19118),
+            auto_create_on_empty_search=True,
+        )
+        resolution = games.resolve_play_now(self.first, find_fields("1|2"))
+
+        self.assertIsNotNone(resolution)
+        assert resolution is not None
+        self.assertTrue(resolution.created)
+        self.assertTrue(resolution.game.server_hosted)
+        self.assertTrue(resolution.game.auto_created)
+        self.assertEqual(resolution.game.allocator_user_id, self.first.user_id)
+        properties = resolution.game.properties
+        self.assertEqual(properties["B-U-game_type"], "1")
+        self.assertEqual(properties["B-U-matchmaking_state"], "1")
+        self.assertEqual(properties["B-U-game_mode"], "1")
+        self.assertEqual(properties["B-U-race_type_circuit"], "ex.5.1")
+        self.assertEqual(properties["B-U-race_type_sprint"], "ct.4.2")
+        self.assertEqual(properties["B-U-max_online_player"], "8")
+        self.assertEqual(len(games.list()), 1)
+        self.assertEqual(resolution.game.participants, {})
+
+        again = games.resolve_play_now(self.first, find_fields("1|2"))
+        self.assertIsNotNone(again)
+        assert again is not None
+        self.assertFalse(again.created)
+        self.assertEqual(again.game.gid, resolution.game.gid)
+        self.assertEqual(len(games.list()), 1)
+
+        other = games.resolve_play_now(self.second, find_fields("1|2"))
+        self.assertIsNotNone(other)
+        assert other is not None
+        self.assertFalse(other.created)
+        self.assertEqual(other.game.gid, resolution.game.gid)
+
+    def test_empty_ranked_search_auto_creates_a_ranked_room(self) -> None:
+        games = CarbonGameDirectory(
+            Endpoint("127.0.0.1", 19118),
+            auto_create_on_empty_search=True,
+        )
+        resolution = games.resolve_play_now(self.first, find_fields("0|2"))
+
+        self.assertIsNotNone(resolution)
+        assert resolution is not None
+        self.assertTrue(resolution.created)
+        self.assertTrue(resolution.game.is_ranked)
+        self.assertEqual(resolution.game.properties["B-U-game_type"], "0")
+        self.assertEqual(resolution.game.properties["B-U-matchmaking_state"], "1")
+
+    def test_coop_only_search_never_auto_creates_a_normal_room(self) -> None:
+        games = CarbonGameDirectory(
+            Endpoint("127.0.0.1", 19118),
+            auto_create_on_empty_search=True,
+        )
+        self.assertIsNone(games.resolve_play_now(self.first, find_fields("2")))
+        self.assertEqual(games.list(), [])
+
+    def test_gid_sequence_survives_directory_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            sequence_path = Path(temporary) / "gid_sequence"
+            first_directory = CarbonGameDirectory(
+                Endpoint("127.0.0.1", 19118),
+                gid_sequence_path=sequence_path,
+            )
+            first = first_directory.resolve_play_now(self.first, reset_fields("0"))
+            second = first_directory.resolve_play_now(self.second, reset_fields("0"))
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(second)
+            assert first is not None and second is not None
+
+            restarted = CarbonGameDirectory(
+                Endpoint("127.0.0.1", 19118),
+                gid_sequence_path=sequence_path,
+            )
+            third = restarted.resolve_play_now(self.first, reset_fields("0"))
+            self.assertIsNotNone(third)
+            assert third is not None
+            self.assertGreater(int(third.game.gid), int(second.game.gid))
+
     def test_find_server_rejects_wrong_coop_help_type(self) -> None:
         self.games.challenge_quick_join_after_ready = True
         incompatible = self.games.resolve_play_now(
@@ -326,6 +408,33 @@ class CarbonPlayNowMatchingTests(unittest.TestCase):
         self.assertFalse(found.created)
         self.assertEqual(found.game.gid, created.game.gid)
 
+
+    def test_direct_helper_reset_without_candidate_opens_a_default_room(self) -> None:
+        games = CarbonGameDirectory(
+            Endpoint("127.0.0.1", 19118),
+            auto_create_on_empty_search=True,
+        )
+        helper = reset_fields("1", help_type="0", game_mode="ABSTAIN")
+        helper["players.0.props.{filter-matchmaking_state}"] = "0"
+        for name in (
+            "race_type_circuit",
+            "race_type_knockout",
+            "race_type_speedtrap",
+            "race_type_pursuit_tag",
+            "race_type_canyon_due",
+            "race_type_sprint",
+        ):
+            helper[f"players.0.props.{{pref-{name}}}"] = "ABSTAIN"
+
+        resolution = games.resolve_play_now(self.first, helper)
+        self.assertIsNotNone(resolution)
+        assert resolution is not None
+        self.assertTrue(resolution.created)
+        self.assertTrue(resolution.game.auto_created)
+        self.assertEqual(resolution.game.properties["B-U-game_type"], "1")
+        self.assertEqual(resolution.game.properties["B-U-matchmaking_state"], "1")
+        self.assertEqual(resolution.game.properties["B-U-game_mode"], "1")
+        self.assertEqual(len(games.list()), 1)
 
     def test_direct_reset_helper_joins_waiting_challenge_assist_room(self) -> None:
         self.games.challenge_quick_join_after_ready = True

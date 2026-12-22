@@ -238,6 +238,54 @@ class MeshTests(unittest.TestCase):
 
 @unittest.skipUnless(find_spec("websockets"), "Xbox gateway dependency required")
 class RosterTests(unittest.TestCase):
+    def test_owner_deletion_ends_only_xbox_peer_sessions(self):
+        with running("crossplay", enable_u2=False, mw_crossplay_pc_host=True) as app, ExitStack() as stack:
+            host, xbox, pc = [Player(stack, app, f"Pilot{i}", i != 2) for i in range(3)]
+            host.request("ucre", {"NAME": "Race", "SIZE": 4, "PARAMS": "V%3d192641%0aP%3d1%0aE%3d17%0a"})
+            game = host.request("gcre", {"NAME": host.name, "MAXSIZE": 4})
+            host.request("gset", {"SESS": "$session", "PLATPARAMS": "platform"})
+            for guest in (xbox, pc):
+                guest.request("usea")
+                room = guest.until("+uss")
+                guest.request("ujoi", {"IDENT": room["I"]})
+                guest.request("gjoi", {"IDENT": game["IDENT"], "NAME": host.name})
+            # Drain the join updates before checking the deletion sequence.
+            for guest in (xbox, pc):
+                guest.request("onln", {"PERS": host.name})
+            host.request("gdel")
+            deleted = {"IDENT": game["IDENT"]}
+            self.assertEqual(xbox.until("+mgm"), {
+                **deleted, "NAME": host.name, "SESS": "$session", "COUNT": "0",
+            })
+            self.assertEqual(xbox.until("+mgm"), deleted)
+            self.assertEqual(pc.until("+mgm"), deleted)
+
+    def test_owner_disconnect_after_room_teardown(self):
+        with running("crossplay", enable_u2=False, mw_crossplay_pc_host=True) as app, ExitStack() as stack:
+            host, a, b = [Player(stack, app, f"Pilot{i}", True) for i in range(3)]
+            host.request("ucre", {"NAME": "Race", "SIZE": 4, "PARAMS": "V%3d192641%0aP%3d1%0aE%3d17%0a"})
+            game = host.request("gcre", {"NAME": host.name, "MAXSIZE": 4})
+            host.request("gset", {"SESS": "session", "PLATPARAMS": "platform"})
+            for guest in (a, b):
+                guest.request("usea")
+                room = guest.until("+uss")
+                guest.request("ujoi", {"IDENT": room["I"]})
+                guest.request("gjoi", {"IDENT": game["IDENT"], "NAME": host.name})
+            relay = app.mixed
+            routes = [(addr, channel) for (addr, channel), (r, uid, _, _) in relay.xbox_targets.items()
+                      if uid == r.game.owner_id]
+            self.assertEqual(len(routes), 2)
+            close = bytes.fromhex("0000000300000001")
+            expected = [relay.udp.handler(ch + close, addr) for addr, ch in routes]
+            self.assertTrue(all(expected))
+            host.request("gdel")
+            host.request("udel")
+            a.until("+sst")
+            for (addr, ch), reply in zip(routes, expected):
+                self.assertFalse(relay.udp.handler(ch + bytes(8), addr))
+                self.assertEqual(relay.udp.handler(ch + close, addr), reply)
+                self.assertFalse(relay.udp.handler(ch + close, addr))
+
     def test_xbox_rematch_before_host_session(self):
         with running("crossplay", enable_u2=False, mw_crossplay_pc_host=True) as app, ExitStack() as stack:
             host, a, b = [Player(stack, app, f"Pilot{i}", True) for i in range(3)]

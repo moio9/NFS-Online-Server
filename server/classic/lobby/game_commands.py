@@ -726,6 +726,13 @@ class ClassicGameCommandMixin:
         )
         return ClassicPreloginReply((joined, who, managed), "game_joined")
 
+    def _mw_game_deletion_frames(
+        self, game: GameSession, viewer: ClassicPreloginContext
+    ) -> tuple[bytes, ...]:
+        deleted = _ea_frame().from_fields(
+            "+mgm", (("IDENT", game.game_id),), separator="\t", final_separator=False
+        ).encode()
+        return (deleted,)
 
     def _dispatch_game_leave(
         self,
@@ -765,14 +772,6 @@ class ClassicGameCommandMixin:
             self._retire_game_transport(game)
             self.sessions.close_game(game.game_id)
             if self._is_most_wanted:
-                userset = self._mw_userset_for_game(game.game_id)
-                display_game_id = game.game_id
-                deleted_game = ClassicEAFrame.from_fields(
-                    "+mgm",
-                    (("IDENT", display_game_id),),
-                    separator="\t",
-                    final_separator=False,
-                ).encode()
                 reset_members: list[bytes] = []
                 for user_id in sorted(
                     participants,
@@ -802,12 +801,13 @@ class ClassicGameCommandMixin:
                         peer.send_wire(self._mw_who_frame(peer))
                         for member in reset_members:
                             peer.send_wire(member)
-                        peer.send_wire(deleted_game)
+                        for frame in self._mw_game_deletion_frames(game, peer):
+                            peer.send_wire(frame)
                 log.info(
                     "%s cascaded owner game deletion: game=%d "
                     "participants=%d",
                     self.profile.game_id,
-                    display_game_id,
+                    game.game_id,
                     len(participants),
                 )
                 context.lobby_game_id = 0

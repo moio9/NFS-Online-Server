@@ -123,13 +123,29 @@ class MixedRelay(PeerDirectory):
             self.pc.notify_mw_transport_settled(route.game.game_id, self.pc._user_id(route.guest))
         return ()
 
+    def _late_close(self, data, source):
+        if len(data) != 9 or data[1:5] != struct.pack('>I', 3):
+            return ()
+        saved = self.pending_closes.pop((source, data[:1]), None)
+        if not saved:
+            return ()
+        deadline, game_id, owner, peer, destination, channel = saved
+        if monotonic() >= deadline or any(ctx.lobby_game_id not in (0, game_id)
+                                          for ctx in (owner, peer)):
+            return ()
+        view = self.pc.peer
+        with view._connections_lock:
+            if view.by_endpoint.get(source) is not owner or view.by_endpoint.get(destination) is not peer:
+                return ()
+        return ((channel + data[1:], destination),)
+
     def from_xbox(self, data, source):
         if not 1 < len(data) <= 4097:
             return ()
         with self.lock:
             entry = self.xbox_targets.get((source, data[:1]))
             if not entry:
-                return ()
+                return self._late_close(data, source)
             room, uid, target, channel = entry
             sender, peer = room.members[uid], room.members[target]
             if self._inactive_pair(room.game, sender, peer):

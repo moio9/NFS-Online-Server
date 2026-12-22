@@ -291,6 +291,21 @@ class XboxPrelogin(ClassicPreloginService):
             ("G", context.lobby_game_id), ("X", aux),
         )).encode()
 
+    def _mw_game_deletion_frames(self, game, viewer):
+        deleted = super()._mw_game_deletion_frames(game, viewer)
+        session = getattr(game, "xbox_session", "")
+        if not session or getattr(viewer, "mw_platform", "xbox") != "xbox":
+            return deleted
+        # The Xbox client clears SESS on an IDENT-only deletion before
+        # reconciling its peer list. End that session with an empty roster
+        # while it is still identifiable, then remove the game as usual.
+        empty = ClassicEAFrame.from_fields(
+            "+mgm", (("IDENT", game.game_id), ("NAME", game.name),
+                     ("COUNT", 0), ("SESS", _opaque(session))),
+            separator="\t", final_separator=False,
+        ).encode()
+        return (empty, *deleted)
+
     def _mw_game_fields(self, game, **kwargs):
         # Xbox expects its own game-object field sequence and the host's
         # original SYSFLAGS, including its opaque XSession data. PC's stock

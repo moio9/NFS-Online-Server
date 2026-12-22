@@ -51,6 +51,7 @@ class PeerDirectory:
         self.routes = {}
         self.pc_targets = {}
         self.xbox_targets = {}
+        self.pending_closes = {}
 
     def _unindex(self, room):
         for key in room.pc_keys:
@@ -66,8 +67,23 @@ class PeerDirectory:
         with self.lock:
             room = self.rooms.pop(id(game), None)
             if room:
+                if getattr(game, 'xbox_host', False):
+                    self._retain_closes(room)
                 self._unindex(room)
             return self.base.unregister_game(game)
+
+    def _retain_closes(self, room):
+        # GDEL can overtake the owner's final CommUDP disconnects.
+        now = monotonic()
+        self.pending_closes = {key: route for key, route in self.pending_closes.items()
+                               if route[0] > now}
+        for key in room.xbox_keys:
+            current, uid, target, channel = self.xbox_targets[key]
+            if current is room and uid == room.game.owner_id and channel:
+                peer = room.members[target]
+                if self.pc.peer.owns_context(peer):
+                    self.pending_closes[key] = (now + 1, room.game.game_id, room.members[uid],
+                                                peer, peer.lobby_endpoint, channel)
 
     def handoff(self, previous, replacement):
         with self.lock:
@@ -153,6 +169,7 @@ class PeerDirectory:
                     channel = channels.get(pair)
                     if channel and ctx.lobby_endpoint:
                         key = (ctx.lobby_endpoint, channel)
+                        self.pending_closes.pop(key, None)
                         self.xbox_targets[key] = (room, uid, target, channels.get((target, uid)))
                         room.xbox_keys.add(key)
                     continue

@@ -96,6 +96,7 @@ class SharedSessionRecord:
     server_id: str
     heartbeat_at: float
     expires_at: float
+    client_platform: str | None = None
 
 
 class SQLiteAccountDatabase:
@@ -497,6 +498,13 @@ class SQLiteAccountDatabase:
                 );
                 """
             )
+            if not any(row["name"] == "client_platform" for row in connection.execute(
+                "PRAGMA table_info(active_sessions)"
+            )):
+                connection.execute(
+                    "ALTER TABLE active_sessions ADD COLUMN client_platform TEXT "
+                    "CHECK(client_platform IN ('pc', 'xbox360'))"
+                )
             result_columns = {
                 str(row["name"])
                 for row in connection.execute(
@@ -1778,6 +1786,7 @@ class SQLiteSessionRegistry:
         persona: str,
         *,
         replace_same_game: bool = False,
+        client_platform: str = "pc",
     ) -> str | None:
         connection_token = str(connection_id or "").strip()
         if not connection_token:
@@ -1816,14 +1825,15 @@ class SQLiteSessionRegistry:
                 """
                 INSERT INTO active_sessions(
                     account_id, persona_id, game, connection_id, session_token,
-                    server_id, connected_at, heartbeat_at, expires_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    server_id, connected_at, heartbeat_at, expires_at, client_platform
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(account_id) DO UPDATE SET
                     persona_id=excluded.persona_id,
                     game=excluded.game,
                     connection_id=excluded.connection_id,
                     session_token=excluded.session_token,
                     server_id=excluded.server_id,
+                    client_platform=excluded.client_platform,
                     heartbeat_at=excluded.heartbeat_at,
                     expires_at=excluded.expires_at
                 """,
@@ -1837,6 +1847,7 @@ class SQLiteSessionRegistry:
                     now,
                     now,
                     expires,
+                    client_platform,
                 ),
             )
         return None
@@ -1966,4 +1977,5 @@ class SQLiteSessionRegistry:
                 server_id=str(row["server_id"]),
                 heartbeat_at=float(row["heartbeat_at"]),
                 expires_at=float(row["expires_at"]),
+                client_platform=row["client_platform"],
             )

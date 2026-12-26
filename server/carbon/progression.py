@@ -217,6 +217,15 @@ class CarbonProgressionStore:
             if self._sqlite is not None:
                 self._sqlite.connection.close()
 
+    @contextmanager
+    def ranking_batch(self, *, write: bool = False):
+        """Share one SQLite snapshot across all stats of a single FESL request."""
+        if self._sqlite is None:
+            yield
+            return
+        with self._transaction(write=write):
+            yield
+
     @_stored_operation()
     def ranking_rows(self, stat: str) -> tuple[tuple[Identity, float], ...]:
         return tuple(

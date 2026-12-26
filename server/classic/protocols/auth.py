@@ -73,7 +73,7 @@ class ClassicActiveSessionRegistry:
     def _key(value: object) -> str:
         return str(value or "").strip().casefold()
 
-    def claim(self, connection_id: str, account_name: str, persona: str) -> str | None:
+    def claim(self, connection_id: str, account_name: str, persona: str, *, client_platform: str = "pc") -> str | None:
         connection = str(connection_id or "").strip()
         account_key = self._key(account_name)
         persona_key = self._key(persona)
@@ -129,6 +129,7 @@ class ClassicActiveSessionRegistry:
 class ClassicAuthService:
     """Translate U2/MW auth commands into the shared credential backend."""
 
+    client_platform = "pc"
     IDENTIFIER_FIELDS = (
         "EMAIL",
         "MAIL",
@@ -453,6 +454,7 @@ class ClassicAuthService:
             context.connection_id,
             account.account_name,
             persona,
+            client_platform=self.client_platform,
         )
         if conflict is not None:
             return ClassicAuthReply(
@@ -662,6 +664,7 @@ class ClassicAuthService:
                         context.connection_id,
                         context.account.account_name,
                         replacement,
+                        client_platform=self.client_platform,
                     )
                     if conflict is None:
                         old_token = context.session_token

@@ -287,7 +287,16 @@ class CarbonFESLService:
         if frame.command == "rank":
             if not self._claim_transaction(frame.command, frame.transaction, connection):
                 return []
-            reply = self._rank(fields, frame.transaction, connection)
+            operation = fields.get("TXN")
+            # A single UpdateStats may contain dozens of stats. Reloading the
+            # entire store for each one stalls subsequent PlayNow requests.
+            if operation in ("GetStats", "GetStatsForOwners", "GetRankedStats",
+                             "GetRankedStatsForOwners", "GetTopN", "GetTopNAndStats",
+                             "UpdateStats"):
+                with self.progression.ranking_batch(write=operation == "UpdateStats"):
+                    reply = self._rank(fields, frame.transaction, connection)
+            else:
+                reply = self._rank(fields, frame.transaction, connection)
             return [reply] if reply is not None else []
         if frame.command == "blob":
             if not self._claim_transaction(frame.command, frame.transaction, connection):
@@ -2078,12 +2087,15 @@ class CarbonFESLService:
         else:
             account_name = str(requested_name or "Player").strip() or "Player"
             persona = account_name
+        # Legacy PC clients omit the platform preference.
+        session_options = {"client_platform": "xbox360"} if client_platform is ClientPlatform.XBOX360 else {}
         forced_logoff_reason = ""
         if self.active_sessions is not None:
             conflict = self.active_sessions.claim(
                 connection.connection_id,
                 account_name,
                 persona,
+                **session_options,
             )
             if conflict is not None:
                 if conflict in _DUPLICATE_LOGIN_REASONS:
@@ -2111,6 +2123,7 @@ class CarbonFESLService:
                         account_name,
                         persona,
                         replace_same_game=True,
+                        **session_options,
                     )
                     if replacement is None:
                         forced_logoff_reason = _DUPLICATE_LOGIN_ADMIN_TYPE

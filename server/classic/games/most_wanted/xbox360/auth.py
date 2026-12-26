@@ -12,6 +12,8 @@ from classic.protocols.frame import ClassicEAFrame
 
 
 class XboxPasswordAuth(ClassicAuthService):
+    client_platform = "xbox360"
+
     def login(self, fields, context):
         gamertag = str(fields.get("GTAG", "")).strip()
         if not gamertag or len(gamertag) > 15 or any(

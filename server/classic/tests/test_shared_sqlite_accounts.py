@@ -7,6 +7,7 @@ import unittest
 from common.accounts import SQLiteAccountDatabase, SQLiteSessionRegistry
 from classic.accounts.sqlite_backend import SQLiteCredentialStore, SQLiteIdentityStore
 from classic.games.most_wanted.auth import create_auth_service as create_mw_auth_service
+from classic.games.most_wanted.xbox360.auth import create_auth_service as create_xbox_auth_service
 from classic.games.underground2.auth import create_auth_service as create_u2_auth_service
 from classic.protocols.auth import ClassicAuthContext
 from classic.protocols.frame import ClassicEAFrame
@@ -75,6 +76,36 @@ class SharedSQLiteAccountTests(unittest.TestCase):
             self.assertIsNotNone(session)
             assert session is not None
             self.assertEqual(session.connection_id, "u2-create-then-auth")
+            self.assertEqual(session.client_platform, "pc")
+
+    def test_xbox_login_records_platform_and_legacy_sessions_stay_unknown(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = SQLiteAccountDatabase(root / "accounts.sqlite3", root / "users")
+            database.create_account("Driver", "secret", persona="Driver")
+            sessions = SQLiteSessionRegistry(database, game="mw")
+            service = create_xbox_auth_service(
+                SQLiteCredentialStore(database), SQLiteIdentityStore(database),
+                active_sessions=sessions,
+            )
+            context = ClassicAuthContext(
+                connection_id="xbox-login", client_ip="127.0.0.1",
+                session_challenge="mw-session", mask="Public Key",
+            )
+            reply = service.login({
+                "NAME": "Driver", "GTAG": "Driver",
+                "PASS": make_password_token("secret", "Public Key"),
+            }, context)
+            self.assertTrue(reply.accepted, reply.reason)
+            self.assertEqual(sessions.session_for("Driver").client_platform, "xbox360")
+
+            # Reopen a pre-platform schema with an active lease.
+            with database.transaction() as connection:
+                connection.execute("ALTER TABLE active_sessions DROP COLUMN client_platform")
+            reopened = SQLiteAccountDatabase(root / "accounts.sqlite3", root / "users")
+            legacy = SQLiteSessionRegistry(reopened, game="mw").session_for("Driver")
+            self.assertEqual(legacy.connection_id, "xbox-login")
+            self.assertIsNone(legacy.client_platform)
 
     def test_mw_first_login_registration_persists_in_shared_sqlite(self) -> None:
         with TemporaryDirectory() as temporary:

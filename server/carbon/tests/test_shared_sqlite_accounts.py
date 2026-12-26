@@ -224,16 +224,19 @@ class SharedSQLiteCarbonTests(unittest.TestCase):
             )[0]
             self.assertEqual(reply.fields["displayName"], "RaceDriver")
 
+            self.assertEqual(sessions.session_for("Driver").client_platform, "pc")
             second = FESLConnection(connection_id="carbon-2")
             duplicate = service.dispatch(
                 FESLFrame.from_fields(
                     "acct",
-                    {"TXN": "Login", "name": "Driver", "password": "secret"},
+                    {"TXN": "Login", "name": "Driver", "password": "secret",
+                     "clientPlatform": "xbox360"},
                     transaction=2,
                 ),
                 second,
             )[0]
             self.assertNotIn("errorCode", duplicate.fields)
+            self.assertEqual(sessions.session_for("Driver").client_platform, "xbox360")
             self.assertEqual(duplicate.fields["lkey"], "unused-duplicate-key.")
             self.assertEqual(duplicate.fields["displayName"], "RaceDriver")
             self.assertEqual(second.identity, first.identity)

@@ -25,7 +25,7 @@ class TransportConfigurationTests(unittest.TestCase):
                               'MESSENGER_LISTEN="127.0.0.1:13635"\n'
                               '[carbon]\nFESL_LISTEN="127.0.0.1:18330"\n'
                               'THEATER_LISTEN="127.0.0.1:18335"\n'
-                              'MAD_LISTEN="127.0.0.1:19000"\n'
+                              'MAD_LISTEN="127.0.0.1:19090"\n'
                               'ORIGINAL_HOST_ACCOUNT="Host"\nORIGINAL_SEED_ACCOUNT="Seed"\n'
                               'ORIGINAL_RESTART_MARKER="runtime/original.restart"\n')
             host = root / 'host.cfg'
@@ -35,7 +35,7 @@ class TransportConfigurationTests(unittest.TestCase):
                                          prefix=root, wine=root / 'wine')
             transport = next(child for child in children if child.name == 'transport')
             self.assertIn('carbon.transport.web_app:app', transport.command)
-            expected = {'FESL': '18330', 'THEATER': '18335', 'MESSENGER': '13635', 'RACE': '19141', 'MAD': '19000'}
+            expected = {'FESL': '18330', 'THEATER': '18335', 'MESSENGER': '13635', 'RACE': '19141', 'MAD': '19090'}
             for name, port in expected.items():
                 self.assertEqual(transport.env[f'CARBON_TRANSPORT_{name}_PORT'], port)
             self.assertNotIn('NFS_IPC_SECRET', transport.env)
@@ -46,7 +46,7 @@ class TransportConfigurationTests(unittest.TestCase):
         release = Path(__file__).resolve().parents[3]
         env = os.environ.copy()
         env['PYTHONPATH'] = os.pathsep.join((str(release / 'server'), str(release), env.get('PYTHONPATH', '')))
-        expected = {'fesl': 18330, 'theater': 18335, 'messenger': 13635, 'race': 19141, 'mad': 19000}
+        expected = {'fesl': 18330, 'theater': 18335, 'messenger': 13635, 'race': 19141, 'mad': 19090}
         env.update({f'CARBON_TRANSPORT_{name.upper()}_PORT': str(port)
                     for name, port in expected.items()})
         code = 'import json; from carbon.transport.web_tunnel import PORTS; print(json.dumps(PORTS))'
